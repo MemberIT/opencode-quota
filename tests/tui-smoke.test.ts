@@ -223,7 +223,7 @@ function createApi() {
   };
 }
 
-const tuiPlugin = (await import("../src/tui.tsx")).default;
+const tuiPlugin = (await import("../src/tui-v1.tsx")).default;
 
 async function loadTuiModule() {
   return tuiPlugin;

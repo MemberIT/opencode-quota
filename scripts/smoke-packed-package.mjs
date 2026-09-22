@@ -62,19 +62,21 @@ try {
     import { fileURLToPath, pathToFileURL } from "node:url";
 
     const rootExportUrl = import.meta.resolve("@slkiser/opencode-quota");
-    await import("@slkiser/opencode-quota");
-    await import("@slkiser/opencode-quota/server");
+    const rootModule = await import("@slkiser/opencode-quota");
+    const serverModule = await import("@slkiser/opencode-quota/server");
+    assert.equal(rootModule.default, serverModule.default);
+    assert.equal(typeof rootModule.default.server, "function");
+    assert.equal(typeof rootModule.default.setup, "function");
     const { metrics } = await import("@opentelemetry/api");
     assert.equal(typeof metrics.getMeter, "function");
 
     const tuiExportUrl = import.meta.resolve("@slkiser/opencode-quota/tui");
     const tuiExportPath = fileURLToPath(tuiExportUrl);
     assert.match(tuiExportPath, /node_modules\\/\\@slkiser\\/opencode-quota\\/dist\\/tui\\.js$/);
-    const tuiSource = await readFile(tuiExportPath, "utf8");
-    assert.ok(tuiSource.includes("@slkiser/opencode-quota"));
-    assert.ok(tuiSource.includes("const pluginModule"));
-    assert.ok(tuiSource.includes("tui"));
-    assert.ok(!tuiSource.includes("jsx-dev-runtime"));
+    const tuiModule = await import("@slkiser/opencode-quota/tui");
+    assert.equal(tuiModule.default.id, rootModule.default.id);
+    assert.equal(typeof tuiModule.default.tui, "function");
+    assert.equal(typeof tuiModule.default.setup, "function");
 
     const pkg = JSON.parse(
       await readFile("node_modules/@slkiser/opencode-quota/package.json", "utf8"),

@@ -329,13 +329,13 @@ export {
 } from "./nanogpt-config.js";
 
 export async function queryNanoGptQuota(
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; apiKey?: string } = {},
 ): Promise<NanoGptResult> {
-  const resolved = await resolveNanoGptApiKey();
-  if (!resolved) return null;
+  const apiKey = options.apiKey ?? (await resolveNanoGptApiKey())?.key;
+  if (!apiKey) return null;
 
   const headers = {
-    "x-api-key": resolved.key,
+    "x-api-key": apiKey,
     "User-Agent": USER_AGENT,
   };
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import type {
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaProviderStatusDetail,
@@ -16,6 +17,7 @@ import {
 } from "../lib/opencode-go-auth.js";
 import { normalizeQuotaProviderId } from "../lib/provider-metadata.js";
 import type { OpenCodeGoResult, OpenCodeGoWindowKey } from "../lib/types.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   attemptedErrorResult,
   attemptedResult,
@@ -81,7 +83,9 @@ function buildOpenCodeGoEntries(
 export const opencodeGoProvider: QuotaProvider = {
   id: "opencode-go",
 
-  async isAvailable(_ctx: QuotaProviderContext): Promise<boolean> {
+  async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(ctx, "opencode-go", "authoritative");
+    if (fromSource !== undefined) return fromSource;
     const auth = await resolveOpenCodeGoAuthCached({
       maxAgeMs: DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
     });
@@ -97,7 +101,27 @@ export const opencodeGoProvider: QuotaProvider = {
     return normalizeQuotaProviderId(provider) === "opencode-go";
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "opencode-go",
+      mode: "authoritative",
+      queryApiKey: async (apiKey, label) => {
+        const result = await queryOpenCodeGoQuota(apiKey, {
+          requestTimeoutMs: ctx.config?.requestTimeoutMs,
+        });
+        if (!result.success) return attemptedErrorResult(label, result.error);
+        return attemptedResult(
+          buildOpenCodeGoEntries(result, ctx.config.opencodeGoWindows ?? OPENCODE_GO_WINDOW_ORDER),
+        );
+      },
+    });
+    if (injected) return injected;
+
     const diagnostics = await getOpenCodeGoAuthDiagnostics({
       maxAgeMs: DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
     });

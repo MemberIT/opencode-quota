@@ -1297,7 +1297,7 @@ export async function loadConfig(
   client:
     | {
         config: {
-          get: () => Promise<{
+          get?: () => Promise<{
             data?: { experimental?: { quotaToast?: Partial<QuotaToastConfig> } };
           }>;
         };
@@ -1480,7 +1480,7 @@ export async function loadConfig(
     return fileConfig.config;
   }
 
-  if (client) {
+  if (client?.config.get) {
     try {
       const response = await client.config.get();
 

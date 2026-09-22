@@ -1,12 +1,11 @@
 import {
-  formatYmd,
   parseOptionalJsonArgs,
   parseQuotaBetweenArgs,
   startOfLocalDayMs,
   startOfNextLocalDayMs,
-  type Ymd,
 } from "./command-parsing.js";
 import type { RuntimeContextRootHints } from "./config-file-utils.js";
+import type { CredentialSource } from "./credential-source.js";
 import { isCursorProviderId } from "./cursor-pricing.js";
 import { renderCommandHeading } from "./format-utils.js";
 import { refreshGoogleTokensForAllAccounts } from "./google.js";
@@ -24,6 +23,18 @@ import {
   setPricingSnapshotAutoRefresh,
   setPricingSnapshotSelection,
 } from "./modelsdev-pricing.js";
+import type { OpenCodeDbStats, OpenCodeTokenStorage } from "./opencode-storage.js";
+import {
+  getQuotaDialogCommandSpec,
+  isQuotaDialogCommand,
+  QUOTA_DIALOG_COMMANDS,
+  type QuotaDialogCommandId,
+  type QuotaDialogCommandOutputResult,
+  type QuotaDialogCommandSpec,
+  TOKEN_REPORT_COMMANDS,
+  type TokenReportCommandId,
+  type TokenReportCommandSpec,
+} from "./quota-command-catalog.js";
 import { formatQuotaCommand } from "./quota-command-format.js";
 import { ALL_WINDOWS_FORMAT_STYLE } from "./quota-format-style.js";
 import {
@@ -50,149 +61,20 @@ import {
 } from "./quota-stats.js";
 import { formatQuotaStatsReport } from "./quota-stats-format.js";
 import { buildQuotaStatusReport, type SessionTokenError } from "./quota-status.js";
+import type { QuotaTuiDiagnostics } from "./quota-tui-diagnostics.js";
 import { inspectTuiConfig } from "./tui-config-diagnostics.js";
 import type { PricingSnapshotSource } from "./types.js";
 import { getPackageVersion } from "./version.js";
 
-export type QuotaDialogCommandId =
-  | "quota"
-  | "quota_status"
-  | "quota_announcements"
-  | "pricing_refresh"
-  | TokenReportCommandId;
-
-export type QuotaDialogCommandSpec = {
-  id: QuotaDialogCommandId;
-  slashName: string;
-  title: string;
-  description: string;
-  dialogSize: "medium" | "large" | "xlarge";
-  requiresSession?: boolean;
-  acceptsArguments?: boolean;
+export {
+  isQuotaDialogCommand,
+  QUOTA_DIALOG_COMMANDS,
+  type QuotaDialogCommandId,
+  type QuotaDialogCommandOutputResult,
+  type QuotaDialogCommandSpec,
 };
+export type { NativeQuotaTuiDiagnostics, QuotaTuiDiagnostics } from "./quota-tui-diagnostics.js";
 
-export type QuotaDialogCommandOutputResult =
-  | {
-      state: "output";
-      command: QuotaDialogCommandId;
-      title: string;
-      output: string;
-      dialogSize: "medium" | "large" | "xlarge";
-    }
-  | {
-      state: "noop";
-      command: QuotaDialogCommandId;
-      reason: "disabled";
-    };
-
-type TokenReportCommandId =
-  | "tokens_today"
-  | "tokens_daily"
-  | "tokens_weekly"
-  | "tokens_monthly"
-  | "tokens_all"
-  | "tokens_session"
-  | "tokens_session_all"
-  | "tokens_between";
-
-type TokenReportCommandSpec =
-  | {
-      id: Exclude<TokenReportCommandId, "tokens_between">;
-      template: `/${string}`;
-      description: string;
-      title: string;
-      metadataTitle: string;
-      kind: "rolling" | "today" | "all" | "session" | "session_tree";
-      windowMs?: number;
-      topModels?: number;
-      topSessions?: number;
-    }
-  | {
-      id: "tokens_between";
-      template: "/tokens_between";
-      description: string;
-      titleForRange: (startYmd: Ymd, endYmd: Ymd) => string;
-      metadataTitle: string;
-      kind: "between";
-    };
-
-const TOKEN_REPORT_COMMANDS: readonly TokenReportCommandSpec[] = [
-  {
-    id: "tokens_today",
-    template: "/tokens_today",
-    description: "Token + deterministic cost summary for today (calendar day, local timezone).",
-    title: "Tokens used (Today) (/tokens_today)",
-    metadataTitle: "Tokens used (Today)",
-    kind: "today",
-  },
-  {
-    id: "tokens_daily",
-    template: "/tokens_daily",
-    description: "Token + deterministic cost summary for the last 24 hours (rolling).",
-    title: "Tokens used (Last 24 Hours) (/tokens_daily)",
-    metadataTitle: "Tokens used (Last 24 Hours)",
-    kind: "rolling",
-    windowMs: 24 * 60 * 60 * 1000,
-  },
-  {
-    id: "tokens_weekly",
-    template: "/tokens_weekly",
-    description: "Token + deterministic cost summary for the last 7 days (rolling).",
-    title: "Tokens used (Last 7 Days) (/tokens_weekly)",
-    metadataTitle: "Tokens used (Last 7 Days)",
-    kind: "rolling",
-    windowMs: 7 * 24 * 60 * 60 * 1000,
-  },
-  {
-    id: "tokens_monthly",
-    template: "/tokens_monthly",
-    description: "Token + deterministic cost summary for the last 30 days (rolling).",
-    title: "Tokens used (Last 30 Days) (/tokens_monthly)",
-    metadataTitle: "Tokens used (Last 30 Days)",
-    kind: "rolling",
-    windowMs: 30 * 24 * 60 * 60 * 1000,
-  },
-  {
-    id: "tokens_all",
-    template: "/tokens_all",
-    description: "Token + deterministic cost summary for all locally saved OpenCode history.",
-    title: "Tokens used (All Time) (/tokens_all)",
-    metadataTitle: "Tokens used (All Time)",
-    kind: "all",
-    topModels: 12,
-    topSessions: 12,
-  },
-  {
-    id: "tokens_session",
-    template: "/tokens_session",
-    description: "Token + deterministic cost summary for current session only.",
-    title: "Tokens used (Current Session) (/tokens_session)",
-    metadataTitle: "Tokens used (Current Session)",
-    kind: "session",
-  },
-  {
-    id: "tokens_session_all",
-    template: "/tokens_session_all",
-    description:
-      "Token + deterministic cost summary for current session and all descendant child/subagent sessions.",
-    title: "Tokens used (Current Session Tree) (/tokens_session_all)",
-    metadataTitle: "Tokens used (Current Session Tree)",
-    kind: "session_tree",
-  },
-  {
-    id: "tokens_between",
-    template: "/tokens_between",
-    description:
-      "Token + deterministic cost report between two YYYY-MM-DD dates (local timezone, inclusive).",
-    titleForRange: (startYmd: Ymd, endYmd: Ymd) => {
-      return `Tokens used (${formatYmd(startYmd)} .. ${formatYmd(endYmd)}) (/tokens_between)`;
-    },
-    metadataTitle: "Tokens used (Date Range)",
-    kind: "between",
-  },
-] as const;
-
-// Token report model names are capped at the length of this reference model.
 const TUI_TOKEN_REPORT_MODEL_NAME_WIDTH_REFERENCE = "gemini-3-pro-preview";
 const TUI_TOKEN_REPORT_MODEL_MAX_WIDTH = TUI_TOKEN_REPORT_MODEL_NAME_WIDTH_REFERENCE.length;
 
@@ -205,64 +87,10 @@ const TOKEN_REPORT_COMMANDS_BY_ID: ReadonlyMap<TokenReportCommandId, TokenReport
     return map;
   })();
 
-export const QUOTA_DIALOG_COMMANDS: readonly QuotaDialogCommandSpec[] = [
-  {
-    id: "quota",
-    slashName: "quota",
-    title: "OpenCode Quota",
-    description: "Show deterministic quota output.",
-    dialogSize: "xlarge",
-    requiresSession: true,
-  },
-  {
-    id: "quota_status",
-    slashName: "quota_status",
-    title: "OpenCode Quota Status",
-    description: "Diagnostics for quota, TUI, pricing, and local storage.",
-    dialogSize: "xlarge",
-    requiresSession: true,
-    acceptsArguments: true,
-  },
-  {
-    id: "quota_announcements",
-    slashName: "quota_announcements",
-    title: "OpenCode Quota Announcements",
-    description: "List active bundled maintainer announcements.",
-    dialogSize: "xlarge",
-    acceptsArguments: true,
-  },
-  {
-    id: "pricing_refresh",
-    slashName: "pricing_refresh",
-    title: "OpenCode Quota Pricing Refresh",
-    description: "Refresh the local runtime pricing snapshot from models.dev.",
-    dialogSize: "xlarge",
-    acceptsArguments: true,
-  },
-  ...TOKEN_REPORT_COMMANDS.map(
-    (spec): QuotaDialogCommandSpec => ({
-      id: spec.id,
-      slashName: spec.id,
-      title: spec.kind === "between" ? "OpenCode Quota Token Report" : spec.metadataTitle,
-      description: spec.description,
-      dialogSize: "xlarge",
-      requiresSession: spec.kind === "session" || spec.kind === "session_tree",
-      acceptsArguments: spec.kind === "between",
-    }),
-  ),
-] as const;
-
-const QUOTA_DIALOG_COMMANDS_BY_ID: ReadonlyMap<QuotaDialogCommandId, QuotaDialogCommandSpec> =
-  (() => {
-    const map = new Map<QuotaDialogCommandId, QuotaDialogCommandSpec>();
-    for (const spec of QUOTA_DIALOG_COMMANDS) {
-      map.set(spec.id, spec);
-    }
-    return map;
-  })();
-
-export function isQuotaDialogCommand(command: string): command is QuotaDialogCommandId {
-  return QUOTA_DIALOG_COMMANDS_BY_ID.has(command as QuotaDialogCommandId);
+function runtimeTokenStorage(runtime: QuotaRuntimeContext): OpenCodeTokenStorage | undefined {
+  const storage = runtime.tokenStorage;
+  if (!storage || !("iterAssistantMessages" in storage)) return undefined;
+  return storage as OpenCodeTokenStorage;
 }
 
 function isTokenReportCommand(cmd: string): cmd is TokenReportCommandId {
@@ -327,7 +155,7 @@ async function fetchQuotaCommandData(params: {
 }): Promise<CollectQuotaRenderDataResult> {
   const { runtime } = params;
   const request = createQuotaRuntimeRequestContext(runtime);
-  const quotaResult = await collectQuotaRenderData({
+  const collectParams = {
     client: runtime.client,
     resolveRuntimeProviderIds: runtime.resolveRuntimeProviderIds,
     config: runtime.config,
@@ -336,7 +164,10 @@ async function fetchQuotaCommandData(params: {
     surfaceExplicitProviderIssues: false,
     formatStyle: ALL_WINDOWS_FORMAT_STYLE,
     providers: runtime.providers,
-  });
+    credentialSource: runtime.credentialSource,
+    tokenStorage: runtime.tokenStorage,
+  };
+  const quotaResult = await collectQuotaRenderData(collectParams);
 
   if (runtime.config.showSessionTokens && request.sessionID) {
     params.setLastSessionTokenError?.(quotaResult.sessionTokenError);
@@ -392,12 +223,14 @@ async function buildQuotaReport(params: {
     nodes: SessionTreeNode[];
   };
   generatedAtMs: number;
+  tokenStorage?: OpenCodeTokenStorage;
 }): Promise<string> {
   const result = await aggregateUsage({
     sinceMs: params.sinceMs,
     untilMs: params.untilMs,
     sessionID: params.filterSessionID,
     sessionIDs: params.filterSessionIDs,
+    ...(params.tokenStorage ? { tokenStorage: params.tokenStorage } : {}),
   });
   return formatQuotaStatsReport({
     title: params.title,
@@ -466,7 +299,6 @@ export function summarizeQuotaStatusLiveProbes(
     ok: probe.result.attempted && probe.result.errors.length === 0,
   }));
 }
-
 export async function buildStatusReportData(params: {
   runtime: QuotaRuntimeContext;
   refreshGoogleTokens?: boolean;
@@ -477,6 +309,7 @@ export async function buildStatusReportData(params: {
   lastSessionTokenError?: SessionTokenError;
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>;
   onDetectedProviderIds?: (providerIds: string[]) => Promise<void>;
+  tuiDiagnostics?: QuotaTuiDiagnostics;
   /** When set, restrict provider availability and live probes to this provider id. */
   providerFilterId?: string;
 }): Promise<QuotaStatusReportData> {
@@ -552,6 +385,8 @@ export async function buildStatusReportData(params: {
         configMeta: params.runtime.configMeta,
         request: createQuotaRuntimeRequestContext(params.runtime),
         providers: liveProbeProviders,
+        credentialSource: params.runtime.credentialSource,
+        tokenStorage: params.runtime.tokenStorage,
       });
     } catch (error) {
       await params.log?.("Failed to collect /quota_status live probes", {
@@ -565,7 +400,8 @@ export async function buildStatusReportData(params: {
     ? await refreshGoogleTokensForAllAccounts({ skewMs: params.skewMs, force: params.force })
     : null;
 
-  const tuiDiagnostics = await inspectTuiConfig({ roots: params.runtime.roots });
+  const tuiDiagnostics =
+    params.tuiDiagnostics ?? (await inspectTuiConfig({ roots: params.runtime.roots }));
   const announcementProviderIds = availability
     .filter((item) => item.enabled && item.available)
     .map((item) => item.id);
@@ -609,6 +445,7 @@ export async function buildStatusReportData(params: {
       summary: maintainerAnnouncementsSummary,
     },
     generatedAtMs: params.generatedAtMs,
+    tokenStorage: runtimeTokenStorage(params.runtime),
   });
 
   const version = (await getPackageVersion()) ?? "unknown";
@@ -659,6 +496,7 @@ async function buildStatusReport(params: {
   lastSessionTokenError?: SessionTokenError;
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>;
   onDetectedProviderIds?: (providerIds: string[]) => Promise<void>;
+  tuiDiagnostics?: QuotaTuiDiagnostics;
 }): Promise<string | null> {
   return (await buildStatusReportData(params)).output;
 }
@@ -735,6 +573,23 @@ function buildTokenReportUnavailableOutput(params: {
   return lines.join("\n");
 }
 
+function buildTokenStorageUnavailableOutput(params: {
+  command: `/${string}`;
+  generatedAtMs: number;
+  stats: OpenCodeDbStats;
+}): string {
+  return [
+    renderCommandHeading({
+      title: `Token report unavailable (${params.command})`,
+      generatedAtMs: params.generatedAtMs,
+    }),
+    "",
+    "storage_error:",
+    `- storage_status: ${params.stats.status ?? "unreadable"}`,
+    `- checked_path: ${params.stats.dbPath}`,
+  ].join("\n");
+}
+
 async function buildQuotaAnnouncementsCommandOutput(runtime: QuotaRuntimeContext): Promise<string> {
   let activeAnnouncements: ReturnType<
     typeof getMaintainerAnnouncementsSummary
@@ -774,7 +629,7 @@ function outputResult(params: {
   command: QuotaDialogCommandId;
   output: string;
 }): QuotaDialogCommandOutputResult {
-  const spec = QUOTA_DIALOG_COMMANDS_BY_ID.get(params.command)!;
+  const spec = getQuotaDialogCommandSpec(params.command)!;
   return {
     state: "output",
     command: params.command,
@@ -802,6 +657,18 @@ async function buildTokenReportCommandOutput(params: {
     log: params.log,
   });
 
+  const tokenStorage = runtimeTokenStorage(params.runtime);
+  if (tokenStorage) {
+    const stats = await tokenStorage.getDbStats();
+    if (stats.status && stats.status !== "ok") {
+      return buildTokenStorageUnavailableOutput({
+        command: spec.template,
+        generatedAtMs: params.generatedAtMs,
+        stats,
+      });
+    }
+  }
+
   if (!sessionID && (spec.kind === "session" || spec.kind === "session_tree")) {
     return buildTokenReportUnavailableOutput({
       command: spec.template,
@@ -825,6 +692,7 @@ async function buildTokenReportCommandOutput(params: {
         untilMs: rangeUntilMs,
         sessionID: sessionID ?? "",
         generatedAtMs: params.generatedAtMs,
+        tokenStorage: runtimeTokenStorage(params.runtime),
       });
     }
 
@@ -853,7 +721,10 @@ async function buildTokenReportCommandOutput(params: {
         reportKind = "session";
         break;
       case "session_tree": {
-        const nodes = await resolveSessionTree(sessionID!);
+        const tokenStorage = runtimeTokenStorage(params.runtime);
+        const nodes = tokenStorage
+          ? await resolveSessionTree(sessionID!, { tokenStorage })
+          : await resolveSessionTree(sessionID!);
         filterSessionIDs = nodes.map((node) => node.sessionID);
         reportKind = "session_tree";
         sessionTree = { rootSessionID: sessionID!, nodes };
@@ -878,6 +749,7 @@ async function buildTokenReportCommandOutput(params: {
       topModels,
       topSessions,
       generatedAtMs: params.generatedAtMs,
+      tokenStorage: runtimeTokenStorage(params.runtime),
     });
   } catch (err) {
     if (err instanceof SessionNotFoundError) {
@@ -885,6 +757,20 @@ async function buildTokenReportCommandOutput(params: {
         command: spec.template,
         generatedAtMs: params.generatedAtMs,
         error: err,
+      });
+    }
+    const tokenStorage = runtimeTokenStorage(params.runtime);
+    if (tokenStorage) {
+      return buildTokenStorageUnavailableOutput({
+        command: spec.template,
+        generatedAtMs: params.generatedAtMs,
+        stats: {
+          dbPath: tokenStorage.getDbPath(),
+          sessionCount: 0,
+          messageCount: 0,
+          assistantMessageCount: 0,
+          status: "unreadable",
+        },
       });
     }
     throw err;
@@ -904,6 +790,9 @@ export async function buildQuotaDialogCommandOutput(params: {
   setLastSessionTokenError?: (error: SessionTokenError | undefined) => void;
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>;
   onDetectedProviderIds?: (providerIds: string[]) => Promise<void>;
+  credentialSource?: CredentialSource;
+  tokenStorage?: OpenCodeTokenStorage;
+  tuiDiagnostics?: QuotaTuiDiagnostics;
 }): Promise<QuotaDialogCommandOutputResult> {
   const generatedAtMs = params.generatedAtMs ?? Date.now();
   const runtime = await resolveQuotaRuntimeContext({
@@ -913,6 +802,8 @@ export async function buildQuotaDialogCommandOutput(params: {
     sessionMeta: params.sessionMeta,
     resolveSessionMeta: params.resolveSessionMeta,
     includeSessionMeta: (config) => config.onlyCurrentModel || params.command === "quota_status",
+    credentialSource: params.credentialSource,
+    tokenStorage: params.tokenStorage,
   });
 
   setPricingSnapshotAutoRefresh(runtime.config.pricingSnapshot.autoRefresh);
@@ -971,6 +862,7 @@ export async function buildQuotaDialogCommandOutput(params: {
       lastSessionTokenError: params.lastSessionTokenError,
       log: params.log,
       onDetectedProviderIds: params.onDetectedProviderIds,
+      tuiDiagnostics: params.tuiDiagnostics,
     });
     return output
       ? outputResult({ command: params.command, output })

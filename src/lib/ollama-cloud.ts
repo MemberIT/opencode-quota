@@ -119,10 +119,10 @@ function parseOllamaCloudUsage(payload: unknown): OllamaCloudResult {
 }
 
 export async function queryOllamaCloudQuota(
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; apiKey?: string } = {},
 ): Promise<OllamaCloudResult> {
-  const resolved = await resolveOllamaCloudApiKey();
-  if (!resolved) return null;
+  const apiKey = options.apiKey ?? (await resolveOllamaCloudApiKey())?.key;
+  if (!apiKey) return null;
 
   try {
     return await fetchWithTimeout(OLLAMA_CLOUD_USAGE_URL, {
@@ -130,7 +130,7 @@ export async function queryOllamaCloudQuota(
         method: "GET",
         headers: {
           Accept: "application/json",
-          Authorization: resolved.key,
+          Authorization: apiKey,
         },
         redirect: "manual",
       },
@@ -138,7 +138,7 @@ export async function queryOllamaCloudQuota(
       consume: async (response) => {
         const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
         if (!response.ok) {
-          const snippet = sanitizeMessage(text, resolved.key);
+          const snippet = sanitizeMessage(text, apiKey);
           return {
             success: false,
             error: `Ollama Cloud usage API error ${response.status}: ${snippet}`,
@@ -151,7 +151,7 @@ export async function queryOllamaCloudQuota(
   } catch (error) {
     return {
       success: false,
-      error: sanitizeMessage(error instanceof Error ? error.message : String(error), resolved.key),
+      error: sanitizeMessage(error instanceof Error ? error.message : String(error), apiKey),
     };
   }
 }

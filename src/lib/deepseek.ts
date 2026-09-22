@@ -148,12 +148,12 @@ async function fetchDeepSeekBalance(
  * @returns A typed result with success/error state, or null if no API key is configured.
  */
 export async function queryDeepSeekBalance(
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; apiKey?: string } = {},
 ): Promise<DeepSeekResult> {
-  const resolved = await resolveDeepSeekApiKey();
-  if (!resolved) return null;
+  const apiKey = options.apiKey ?? (await resolveDeepSeekApiKey())?.key;
+  if (!apiKey) return null;
 
-  const result = await fetchDeepSeekBalance(resolved.key, options.requestTimeoutMs);
+  const result = await fetchDeepSeekBalance(apiKey, options.requestTimeoutMs);
 
   if (!result.success) {
     return { success: false, error: result.message };

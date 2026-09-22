@@ -4,7 +4,7 @@ import { writeJsonAtomic } from "./atomic-json.js";
 import type { FixedWindowProjectionEvidence } from "./entries.js";
 import { clampPercent } from "./format-utils.js";
 import { getOpencodeRuntimeDirs } from "./opencode-runtime-paths.js";
-import type { OpenCodeMessage } from "./opencode-storage.js";
+import type { OpenCodeMessage, OpenCodeTokenStorage } from "./opencode-storage.js";
 import { iterCompletedAssistantMessages } from "./opencode-storage.js";
 import type { AlibabaCodingPlanTier } from "./types.js";
 
@@ -211,6 +211,7 @@ export function getAlibabaCodingPlanQuotaPath(): string {
 
 interface MaintainedLocalQuotaDependencies {
   nowMs?: number;
+  tokenStorage?: OpenCodeTokenStorage;
   readMessages?: (params: {
     completedSinceMs: number;
     completedUntilMs: number;
@@ -261,10 +262,12 @@ async function readCompletedMessages(
   const readMessages =
     dependencies.readMessages ??
     ((params) =>
-      iterCompletedAssistantMessages({
-        completedSinceMs: params.completedSinceMs,
-        completedUntilMs: params.completedUntilMs,
-      }));
+      (dependencies.tokenStorage?.iterCompletedAssistantMessages ?? iterCompletedAssistantMessages)(
+        {
+          completedSinceMs: params.completedSinceMs,
+          completedUntilMs: params.completedUntilMs,
+        },
+      ));
   return readMessages({ completedSinceMs, completedUntilMs });
 }
 

@@ -5,7 +5,7 @@ import {
   resolveCursorModel,
 } from "./cursor-pricing.js";
 import { lookupCost } from "./modelsdev-pricing.js";
-import type { OpenCodeMessage } from "./opencode-storage.js";
+import type { OpenCodeMessage, OpenCodeTokenStorage } from "./opencode-storage.js";
 import { iterAssistantMessages } from "./opencode-storage.js";
 import type { TokenBuckets } from "./quota-stats.js";
 import { resolvePricingKey } from "./quota-stats.js";
@@ -113,13 +113,15 @@ export function computeCursorCycleWindow(params?: {
 export async function getCurrentCursorUsageSummary(params?: {
   nowMs?: number;
   billingCycleStartDay?: number;
+  tokenStorage?: OpenCodeTokenStorage;
 }): Promise<CursorUsageSummary> {
   const nowMs = params?.nowMs ?? Date.now();
   const window = computeCursorCycleWindow({
     nowMs,
     billingCycleStartDay: params?.billingCycleStartDay,
   });
-  const messages = await iterAssistantMessages({ sinceMs: window.sinceMs, untilMs: nowMs });
+  const readMessages = params?.tokenStorage?.iterAssistantMessages ?? iterAssistantMessages;
+  const messages = await readMessages({ sinceMs: window.sinceMs, untilMs: nowMs });
 
   const api = emptyUsageBucket();
   const autoComposer = emptyUsageBucket();

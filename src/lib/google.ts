@@ -340,6 +340,8 @@ async function refreshAccessTokenWithCache(params: {
   refreshToken: string;
   projectId: string;
   email?: string;
+  accessToken?: string;
+  expiresAt?: number;
   skewMs?: number;
   force?: boolean;
   timeoutMs?: number;
@@ -354,6 +356,14 @@ async function refreshAccessTokenWithCache(params: {
   if (!params.force) {
     const cached = await getCachedAccessToken({ key, skewMs });
     if (cached) return { accessToken: cached.accessToken };
+
+    if (
+      params.accessToken &&
+      typeof params.expiresAt === "number" &&
+      params.expiresAt > Date.now() + skewMs
+    ) {
+      return { accessToken: params.accessToken };
+    }
   }
 
   const refreshed = await refreshAccessToken({
@@ -581,7 +591,7 @@ function getProjectId(account: AntigravityAccount): string | undefined {
 // Each account gets its own access token derived from its refresh token.
 
 async function fetchAccountQuotaWithAntigravityRefresh(params: {
-  account: AntigravityAccount;
+  account: AntigravityAccount & { accessToken?: string; expiresAt?: number };
   modelIds: GoogleModelId[];
   credentials: GoogleAntigravityConfiguredCredentials;
   timeoutMs?: number;
@@ -603,6 +613,8 @@ async function fetchAccountQuotaWithAntigravityRefresh(params: {
       refreshToken: params.account.refreshToken,
       projectId,
       email,
+      accessToken: params.account.accessToken,
+      expiresAt: params.account.expiresAt,
       credentials: params.credentials,
       timeoutMs: params.timeoutMs,
     });
@@ -659,20 +671,60 @@ async function fetchAccountQuotaWithAntigravityRefresh(params: {
 // Export
 // =============================================================================
 
+export type GoogleQuotaQueryAccount = {
+  email?: string;
+  refreshToken?: string;
+  projectId?: string;
+  accessToken?: string;
+  expiresAt?: number;
+};
+
+function parseGoogleRefreshParts(refresh: string | undefined): {
+  refreshToken: string;
+  projectId?: string;
+} {
+  const [refreshToken = "", projectId = ""] = (refresh ?? "").split("|");
+  const token = refreshToken.trim();
+  const parsedProject = projectId.trim();
+  return {
+    refreshToken: token,
+    ...(parsedProject ? { projectId: parsedProject } : {}),
+  };
+}
+
+function toGoogleQuotaAccount(
+  account: GoogleQuotaQueryAccount,
+): AntigravityAccount & { accessToken?: string; expiresAt?: number } {
+  const parts = parseGoogleRefreshParts(account.refreshToken);
+  return {
+    email: account.email,
+    refreshToken: parts.refreshToken,
+    projectId: account.projectId ?? parts.projectId,
+    addedAt: 0,
+    lastUsed: 0,
+    ...(account.accessToken ? { accessToken: account.accessToken } : {}),
+    ...(typeof account.expiresAt === "number" ? { expiresAt: account.expiresAt } : {}),
+  };
+}
+
 /**
- * Query Google Antigravity quota for ALL accounts
+ * Query Google Antigravity quota.
  *
- * Reads accounts from ~/.config/opencode/antigravity-accounts.json.
- * Refreshes access tokens and fetches quota for all accounts in parallel.
- *
- * @param modelIds - Model IDs to fetch quota for
- * @returns Quota result with all models and any errors, or null if not configured
+ * Local V1 reads every account from antigravity-accounts.json. Injected native
+ * credentials pass `accounts` for those identities only — never fan out local
+ * files on top of an explicit snapshot.
  */
 export async function queryGoogleQuota(
   modelIds: GoogleModelId[],
-  options: { requestTimeoutMs?: number } = {},
+  options: {
+    requestTimeoutMs?: number;
+    accounts?: readonly GoogleQuotaQueryAccount[];
+  } = {},
 ): Promise<GoogleResult> {
-  const accounts = await readAntigravityAccounts();
+  const accounts =
+    options.accounts !== undefined
+      ? options.accounts.map(toGoogleQuotaAccount)
+      : await readAntigravityAccounts();
   if (!accounts || accounts.length === 0) {
     return null;
   }
@@ -685,7 +737,6 @@ export async function queryGoogleQuota(
     };
   }
 
-  // Query accounts with bounded concurrency (reliability > speed).
   const results = await mapWithConcurrency(accounts, GOOGLE_ACCOUNTS_CONCURRENCY, async (account) =>
     fetchAccountQuotaWithAntigravityRefresh({
       account,
@@ -695,7 +746,6 @@ export async function queryGoogleQuota(
     }),
   );
 
-  // Collect all successful models and errors
   const allModels: GoogleModelQuota[] = [];
   const errors: GoogleAccountError[] = [];
 
@@ -707,7 +757,6 @@ export async function queryGoogleQuota(
     }
   }
 
-  // Return combined result
   if (allModels.length === 0 && errors.length === 0) {
     return {
       success: false,

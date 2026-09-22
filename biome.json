@@ -83,7 +83,7 @@
       }
     },
     {
-      "includes": ["src/tui.tsx"],
+      "includes": ["src/tui-v1.tsx", "src/v2/tui.tsx"],
       "linter": {
         "rules": {
           "a11y": {

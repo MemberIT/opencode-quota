@@ -467,6 +467,36 @@ describe("quota toast runtime state machine", () => {
     resolveRetry?.(makeProviderResult("Recovered", 67));
     await vi.waitFor(() => expect(client.tui.showToast).toHaveBeenCalledTimes(2));
   });
+  it("does not emit or schedule a retry when an in-flight trigger completes after dispose", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchGate = Promise.withResolvers<never>();
+      mocks.loadConfig.mockResolvedValueOnce(makeToastConfig());
+      const provider = {
+        id: "openai",
+        isAvailable: vi.fn().mockResolvedValue(true),
+        fetch: vi.fn().mockReturnValue(fetchGate.promise),
+      };
+      mocks.getProviders.mockReturnValue([provider]);
+      const client = createClient({ modelID: "openai/gpt-5", providerID: "openai" });
+      const { runtime } = await createRuntime(client);
+      const trigger = runtime.handleTrigger({
+        sessionID: "session-disposed-in-flight",
+        trigger: "session.idle",
+      });
+
+      await vi.waitFor(() => expect(provider.fetch).toHaveBeenCalledOnce());
+      runtime.dispose();
+      fetchGate.reject(new Error("late provider failure"));
+      await trigger;
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(provider.fetch).toHaveBeenCalledOnce();
+      expect(client.tui.showToast).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("does not let an older completion clear a replacement retry state's in-flight guard", async () => {
     vi.useFakeTimers();

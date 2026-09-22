@@ -4,8 +4,10 @@ import {
   isAlibabaModelId,
   resolveAlibabaCodingPlanAuthCached,
 } from "../lib/alibaba-auth.js";
+import { resolveProviderCredentialSnapshot } from "../lib/credential-source.js";
 import type {
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
@@ -17,6 +19,7 @@ import {
   getAlibabaCodingPlanQuotaPath,
   readAlibabaCodingPlanQuotaState,
 } from "../lib/qwen-local-quota.js";
+import { isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   attemptedErrorResult,
   attemptedResult,
@@ -33,7 +36,13 @@ function tierLabel(tier: "lite" | "pro"): string {
 export const alibabaCodingPlanProvider: QuotaProvider = {
   id: "alibaba-coding-plan",
 
-  async isAvailable(_ctx: QuotaProviderContext): Promise<boolean> {
+  async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(
+      ctx,
+      "alibaba-coding-plan",
+      "local-if-empty",
+    );
+    if (fromSource !== undefined) return fromSource;
     const plan = await resolveAlibabaCodingPlanAuthCached({
       maxAgeMs: DEFAULT_ALIBABA_AUTH_CACHE_MAX_AGE_MS,
       fallbackTier: "lite",
@@ -48,7 +57,15 @@ export const alibabaCodingPlanProvider: QuotaProvider = {
       : isAlibabaModelId(model);
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const snapshot = await resolveProviderCredentialSnapshot(
+      ctx,
+      "alibaba-coding-plan",
+      cacheContext,
+    );
     const diagnostics = await getAlibabaCodingPlanAuthDiagnostics({
       maxAgeMs: DEFAULT_ALIBABA_AUTH_CACHE_MAX_AGE_MS,
       fallbackTier: "lite",
@@ -83,15 +100,20 @@ export const alibabaCodingPlanProvider: QuotaProvider = {
       local_state_last_update: lastUpdate,
     });
     if (plan.state === "none") {
-      return withStatusDetails(notAttemptedResult(), statusDetails);
-    }
-
-    if (plan.state === "invalid") {
+      const nativeConfigured = snapshot?.some(
+        (credential) => credential.material.type === "api-key",
+      );
+      if (!nativeConfigured) {
+        return withStatusDetails(notAttemptedResult(), statusDetails);
+      }
+    } else if (plan.state === "invalid") {
       return withStatusDetails(
         attemptedErrorResult("Alibaba Coding Plan", plan.error),
         statusDetails,
       );
     }
+
+    const tier = plan.state === "configured" ? plan.tier : "lite";
 
     const tuning = findQuotaProviderDefinition(
       ctx.config.quotaProviders ?? [],
@@ -107,10 +129,10 @@ export const alibabaCodingPlanProvider: QuotaProvider = {
         : undefined;
     const quota = computeAlibabaCodingPlanQuota({
       state: await readAlibabaCodingPlanQuotaState(),
-      tier: plan.tier,
+      tier,
       ...(limits ? { limits } : {}),
     });
-    const label = `Alibaba Coding Plan (${tierLabel(plan.tier)})`;
+    const label = `Alibaba Coding Plan (${tierLabel(tier)})`;
 
     const entries: QuotaToastEntry[] = [
       {

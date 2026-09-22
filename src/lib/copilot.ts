@@ -1344,8 +1344,21 @@ async function fetchCopilotInternalUser(params: {
  * OpenCode-managed Copilot OAuth token can query the per-user internal quota endpoint.
  */
 export async function queryCopilotQuota(
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; accessToken?: string; apiKey?: string } = {},
 ): Promise<CopilotResult> {
+  const injectedToken = options.accessToken?.trim() || options.apiKey?.trim();
+  if (injectedToken) {
+    try {
+      return await fetchCopilotInternalUser({
+        apiBaseUrl: GITHUB_API_BASE_URL,
+        token: injectedToken,
+        requestTimeoutMs: options.requestTimeoutMs,
+      });
+    } catch (error) {
+      return toQuotaError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   const pat = readQuotaConfigWithMeta();
 
   if (pat.state === "invalid") {

@@ -291,12 +291,21 @@ export async function hasOpenAIOAuthCached(params?: { maxAgeMs?: number }): Prom
 }
 
 export async function queryOpenAIQuota(
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; accessToken?: string; accountId?: string } = {},
 ): Promise<OpenAIResult> {
-  const auth = await readAuthFileCached({
-    maxAgeMs: DEFAULT_OPENAI_AUTH_CACHE_MAX_AGE_MS,
-  });
-  const resolvedAuth = resolveOpenAIOAuth(auth);
+  const resolvedAuth = options.accessToken
+    ? ({
+        state: "configured" as const,
+        accessToken: options.accessToken,
+        accountId: options.accountId,
+        expiresAt: undefined,
+        email: undefined,
+      } as const)
+    : resolveOpenAIOAuth(
+        await readAuthFileCached({
+          maxAgeMs: DEFAULT_OPENAI_AUTH_CACHE_MAX_AGE_MS,
+        }),
+      );
   if (resolvedAuth.state !== "configured") return null;
 
   if (resolvedAuth.expiresAt && resolvedAuth.expiresAt < Date.now()) {

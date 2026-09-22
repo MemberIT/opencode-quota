@@ -18,20 +18,41 @@ Use this guide only if you want to edit OpenCode files yourself.
 
 Use `.jsonc` files if you want comments. Use `.json` files if another tool requires strict JSON.
 
-## 1. Add the main plugin
+## 1. Add the main plugin (OpenCode 1.x, V1)
 
 Add OpenCode Quota to `opencode.jsonc` or `opencode.json`. This is required for both TUI and Web:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["@slkiser/opencode-quota"],
+  "plugin": ["@slkiser/opencode-quota"]
 }
 ```
 
 Keep any existing plugins and settings.
 
-## 2. Add the TUI plugin
+## 1a. Add the main plugin (OpenCode 2.x, V2)
+
+OpenCode 2.x uses `plugins` (plural) and discovers the TUI entrypoint automatically from the same package:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@slkiser/opencode-quota"],
+}
+```
+
+For a local directory install (for example from a Git checkout):
+
+```jsonc
+{
+  "plugins": ["file:///absolute/path/to/opencode-quota/dist"],
+}
+```
+
+V2 does not need a separate `tui.jsonc`; the TUI entrypoint resolves from `./tui` inside the same package.
+
+## 2. Add the TUI plugin (OpenCode 1.x only)
 
 Skip this step if you use Web only.
 

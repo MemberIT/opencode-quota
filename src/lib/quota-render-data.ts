@@ -1,6 +1,7 @@
 import { getAnthropicNoDataMessage } from "../providers/anthropic.js";
 import { getProviders } from "../providers/registry.js";
 import type { LoadConfigMeta } from "./config.js";
+import type { CredentialSource } from "./credential-source.js";
 import type {
   QuotaProvider,
   QuotaProviderContext,
@@ -182,6 +183,8 @@ export async function resolveQuotaRenderSelection(params: {
   configMeta?: Pick<LoadConfigMeta, "settingSources">;
   providers?: QuotaProvider[];
   resolveRuntimeProviderIds?: RuntimeProviderIdResolver;
+  credentialSource?: CredentialSource;
+  tokenStorage?: QuotaProviderContext["tokenStorage"];
 }): Promise<QuotaRenderSelection | null> {
   const { client, config, request } = params;
   let currentModel: string | undefined;
@@ -197,6 +200,8 @@ export async function resolveQuotaRenderSelection(params: {
     configMeta: params.configMeta,
     resolveRuntimeProviderIds:
       params.resolveRuntimeProviderIds ?? createRuntimeProviderIdResolver(client),
+    credentialSource: params.credentialSource,
+    tokenStorage: params.tokenStorage,
     session: {
       sessionMeta: {
         modelID: currentModel,
@@ -307,6 +312,8 @@ export async function collectQuotaStatusLiveProbes(params: {
   configMeta?: Pick<LoadConfigMeta, "settingSources">;
   providers: QuotaProvider[];
   resolveRuntimeProviderIds?: RuntimeProviderIdResolver;
+  credentialSource?: CredentialSource;
+  tokenStorage?: QuotaProviderContext["tokenStorage"];
 }): Promise<QuotaStatusLiveProbe[]> {
   if (params.providers.length === 0) {
     return [];
@@ -325,6 +332,8 @@ export async function collectQuotaStatusLiveProbes(params: {
     configMeta: params.configMeta,
     resolveRuntimeProviderIds:
       params.resolveRuntimeProviderIds ?? createRuntimeProviderIdResolver(params.client),
+    credentialSource: params.credentialSource,
+    tokenStorage: params.tokenStorage,
     session: {
       sessionMeta: {
         modelID: currentModel,
@@ -466,6 +475,8 @@ export async function collectQuotaRenderData(params: {
   providers?: QuotaProvider[];
   includeAllWindowsData?: boolean;
   resolveRuntimeProviderIds?: RuntimeProviderIdResolver;
+  credentialSource?: CredentialSource;
+  tokenStorage?: QuotaProviderContext["tokenStorage"];
 }): Promise<CollectQuotaRenderDataResult> {
   const resolveRuntimeProviderIds =
     params.resolveRuntimeProviderIds ?? createRuntimeProviderIdResolver(params.client);

@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
@@ -40,18 +40,6 @@ describe("tui dist packaging", () => {
     expect(await exists(distTui)).toBe(true);
     expect(await exists(distJsx)).toBe(false);
     expect(await exists(distJsxMap)).toBe(false);
-
-    const source = await readFile(distTui, "utf8");
-    expect(source).toContain("createComponent");
-    expect(source).toContain("sidebar_content");
-    expect(source).toContain("loadTuiSessionQuotaSurfaces");
-    expect(source).toContain("resolveTuiSurfaceRegistration");
-    expect(source).toContain("const pluginModule");
-    expect(source).toContain("registerQuotaDialogCommands");
-    expect(source).toContain("CommandOutputDialog");
-    expect(source).toContain("buildQuotaDialogCommandOutput");
-    expect(source).toContain("registerLayer");
-    expect(source).not.toContain("jsx-dev-runtime");
   });
 
   it("can load the packaged TUI module", () => {

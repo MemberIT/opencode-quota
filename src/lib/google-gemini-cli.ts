@@ -632,15 +632,45 @@ async function fetchAccountQuota(params: {
   }
 }
 
+export type GeminiCliQuotaQueryAccount = {
+  refreshToken?: string;
+  projectId?: string;
+  email?: string;
+  accessToken?: string;
+  expiresAt?: number;
+};
+
+function toGeminiCliAccount(account: GeminiCliQuotaQueryAccount): GeminiCliAccount | null {
+  const parts = parseGeminiCliRefreshParts(account.refreshToken);
+  const refreshToken = parts.refreshToken;
+  const projectId = account.projectId ?? parts.managedProjectId ?? parts.projectId;
+  if (!refreshToken || !projectId) return null;
+  return {
+    sourceKey: "google-gemini-cli",
+    refreshToken,
+    projectId,
+    ...(account.email ? { email: account.email } : {}),
+    ...(account.accessToken ? { accessToken: account.accessToken } : {}),
+    ...(typeof account.expiresAt === "number" ? { expiresAt: account.expiresAt } : {}),
+  };
+}
+
 export async function queryGeminiCliQuota(
   client?: ConfigClient,
-  options: { requestTimeoutMs?: number } = {},
+  options: {
+    requestTimeoutMs?: number;
+    accounts?: readonly GeminiCliQuotaQueryAccount[];
+  } = {},
 ): Promise<GeminiCliResult> {
-  const [auth, configuredProjectId] = await Promise.all([
-    readAuthFileCached({ maxAgeMs: DEFAULT_GEMINI_CLI_AUTH_CACHE_MAX_AGE_MS }),
-    resolveGeminiCliConfiguredProjectId(client),
-  ]);
-  const accounts = resolveGeminiCliAccounts(auth, configuredProjectId);
+  const accounts =
+    options.accounts !== undefined
+      ? options.accounts
+          .map(toGeminiCliAccount)
+          .filter((account): account is GeminiCliAccount => account !== null)
+      : resolveGeminiCliAccounts(
+          await readAuthFileCached({ maxAgeMs: DEFAULT_GEMINI_CLI_AUTH_CACHE_MAX_AGE_MS }),
+          await resolveGeminiCliConfiguredProjectId(client),
+        );
   if (accounts.length === 0) {
     return null;
   }

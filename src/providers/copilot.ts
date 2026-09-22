@@ -13,6 +13,7 @@ import {
 import type {
   AccountingMetadata,
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
@@ -26,10 +27,13 @@ import type {
   CopilotOrganizationUsageResult,
   CopilotPlanResult,
   CopilotQuotaResult,
+  CopilotResult,
 } from "../lib/types.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   attemptedErrorResult,
   attemptedResult,
+  mapNullableProviderResult,
   notAttemptedResult,
   statusDetailsFromRecord,
   withStatusDetails,
@@ -130,13 +134,16 @@ function makeBudgetEntry(
   };
 }
 
-function planEntries(result: CopilotPlanResult): QuotaToastEntry[] {
+function planEntries(
+  result: CopilotPlanResult,
+  group = getCopilotGroup(result.mode),
+): QuotaToastEntry[] {
   return [
     {
       kind: "value",
       accounting: remoteAccounting("quota", result.authority),
       name: "Copilot",
-      group: getCopilotGroup(result.mode),
+      group,
       label: "Plan:",
       value: result.plan
         ? `${result.plan} | quota details unavailable`
@@ -146,8 +153,10 @@ function planEntries(result: CopilotPlanResult): QuotaToastEntry[] {
   ];
 }
 
-function personalEntries(result: CopilotQuotaResult): QuotaToastEntry[] {
-  const group = getCopilotGroup(result.mode);
+function personalEntries(
+  result: CopilotQuotaResult,
+  group = getCopilotGroup(result.mode),
+): QuotaToastEntry[] {
   const name =
     result.unit === "ai_credits"
       ? "Copilot AI Credits"
@@ -247,8 +256,8 @@ async function getCopilotStatusDetails() {
 
 function managedEntries(
   result: CopilotOrganizationUsageResult | CopilotEnterpriseUsageResult,
+  group = getCopilotGroup(result.mode),
 ): QuotaToastEntry[] {
-  const group = getCopilotGroup(result.mode);
   const entries: QuotaToastEntry[] = [
     {
       kind: "value",
@@ -266,10 +275,37 @@ function managedEntries(
   return entries;
 }
 
+function mapCopilotSuccess(
+  result: Extract<CopilotResult, { success: true }>,
+  group: string,
+  errorLabel = "Copilot",
+) {
+  const entries =
+    result.mode === "user_plan"
+      ? planEntries(result, group)
+      : result.mode === "user_quota"
+        ? personalEntries(result, group)
+        : managedEntries(result, group);
+  const errors = ("warnings" in result ? (result.warnings ?? []) : []).map((message) => ({
+    label: errorLabel,
+    message,
+  }));
+  const presentation =
+    result.mode === "enterprise_usage"
+      ? { singleWindowDisplayName: `Copilot Enterprise (${result.enterprise})` }
+      : result.mode === "organization_usage"
+        ? { singleWindowDisplayName: `Copilot Org (${result.organization})` }
+        : undefined;
+  return attemptedResult(entries, errors, presentation);
+}
+
 export const copilotProvider: QuotaProvider = {
   id: "copilot",
 
   async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(ctx, "copilot", "local-if-empty");
+    if (fromSource !== undefined) return fromSource;
+
     const providerAvailable = await isCanonicalProviderAvailable({
       ctx,
       providerId: "copilot",
@@ -289,7 +325,40 @@ export const copilotProvider: QuotaProvider = {
     return modelIncludesAny(model, ["copilot", "github-copilot"]);
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "copilot",
+      mode: "local-if-empty",
+      queryOAuth: async (access, label) =>
+        mapNullableProviderResult(
+          await queryCopilotQuota({
+            accessToken: access,
+            requestTimeoutMs: ctx.config?.requestTimeoutMs,
+          }),
+          {
+            errorLabel: label,
+            onSuccess: (result) => mapCopilotSuccess(result, label, label),
+          },
+        ),
+      queryApiKey: async (apiKey, label) =>
+        mapNullableProviderResult(
+          await queryCopilotQuota({
+            apiKey,
+            requestTimeoutMs: ctx.config?.requestTimeoutMs,
+          }),
+          {
+            errorLabel: label,
+            onSuccess: (result) => mapCopilotSuccess(result, label, label),
+          },
+        ),
+    });
+    if (injected) return injected;
+
     const statusDetails = await getCopilotStatusDetails();
     const result = await queryCopilotQuota({ requestTimeoutMs: ctx.config?.requestTimeoutMs });
     if (!result) return withStatusDetails(notAttemptedResult(), statusDetails);
@@ -297,23 +366,9 @@ export const copilotProvider: QuotaProvider = {
       return withStatusDetails(attemptedErrorResult("Copilot", result.error), statusDetails);
     }
 
-    const entries =
-      result.mode === "user_plan"
-        ? planEntries(result)
-        : result.mode === "user_quota"
-          ? personalEntries(result)
-          : managedEntries(result);
-    const errors = ("warnings" in result ? (result.warnings ?? []) : []).map((message) => ({
-      label: "Copilot",
-      message,
-    }));
-    const presentation =
-      result.mode === "enterprise_usage"
-        ? { singleWindowDisplayName: `Copilot Enterprise (${result.enterprise})` }
-        : result.mode === "organization_usage"
-          ? { singleWindowDisplayName: `Copilot Org (${result.organization})` }
-          : undefined;
-
-    return withStatusDetails(attemptedResult(entries, errors, presentation), statusDetails);
+    return withStatusDetails(
+      mapCopilotSuccess(result, getCopilotGroup(result.mode)),
+      statusDetails,
+    );
   },
 };

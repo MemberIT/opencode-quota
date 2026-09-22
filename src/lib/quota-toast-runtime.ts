@@ -7,6 +7,7 @@ import {
 import { getOrFetchWithCacheControl } from "./cache.js";
 import { createLoadConfigMeta, type LoadConfigMeta } from "./config.js";
 import type { RuntimeContextRootHints } from "./config-file-utils.js";
+import type { CredentialSource } from "./credential-source.js";
 import { isCursorModelId, isCursorProviderId } from "./cursor-pricing.js";
 import { sanitizeDisplayText } from "./display-sanitize.js";
 import { formatQuotaRows } from "./format.js";
@@ -87,10 +88,12 @@ type QuotaToastBody = {
   variant: "info" | "success" | "warning" | "error";
   duration?: number;
   title?: string;
+  sessionID?: string;
 };
 
 export interface QuotaToastRuntime {
   handleTrigger(params: { sessionID: string; trigger: string }): Promise<void>;
+  dispose(): void;
 }
 
 export interface QuotaToastRuntimeDependencies {
@@ -103,6 +106,8 @@ export interface QuotaToastRuntimeDependencies {
   showToast: (body: QuotaToastBody) => Promise<unknown>;
   log: (message: string, extra?: Record<string, unknown>) => Promise<void>;
   onInitialized: (extra: Record<string, unknown>) => void;
+  credentialSource?: CredentialSource;
+  tokenStorage?: QuotaRuntimeContext["tokenStorage"];
 }
 
 const DEFERRED_QUOTA_REFRESH_DELAYS_MS = [3_000, 15_000, 60_000, 300_000] as const;
@@ -110,6 +115,7 @@ const DEFERRED_QUOTA_REFRESH_DELAYS_MS = [3_000, 15_000, 60_000, 300_000] as con
 export function createQuotaToastRuntime(
   dependencies: QuotaToastRuntimeDependencies,
 ): QuotaToastRuntime {
+  let disposed = false;
   let config: QuotaToastConfig = DEFAULT_CONFIG;
   let configLoaded = false;
   let configInFlight: Promise<void> | null = null;
@@ -148,6 +154,7 @@ export function createQuotaToastRuntime(
     reason: DeferredQuotaRefreshReason;
     incrementAttempts: boolean;
   }): void {
+    if (disposed) return;
     let state = deferredQuotaRefreshes.get(params.sessionID);
     if (!state) {
       state = {
@@ -182,6 +189,7 @@ export function createQuotaToastRuntime(
   }
 
   async function runDeferredQuotaRefresh(sessionID: string): Promise<void> {
+    if (disposed) return;
     const state = deferredQuotaRefreshes.get(sessionID);
     if (!state || state.inFlight) return;
 
@@ -345,7 +353,10 @@ export function createQuotaToastRuntime(
         const runtime = await resolveQuotaRuntimeContext({
           client: dependencies.client,
           roots: dependencies.roots(),
+          credentialSource: dependencies.credentialSource,
+          tokenStorage: dependencies.tokenStorage,
         });
+        if (disposed) return;
         configMeta = runtime.configMeta;
         config = runtime.config;
         runtimeProviders = runtime.providers;
@@ -354,6 +365,7 @@ export function createQuotaToastRuntime(
         configLoaded = true;
         onFirstConfigLoaded();
       } catch {
+        if (disposed) return;
         config = DEFAULT_CONFIG;
         configMeta = createLoadConfigMeta();
         runtimeProviders = getProviders();
@@ -381,6 +393,8 @@ export function createQuotaToastRuntime(
       sessionMeta: params.sessionMeta,
       resolveSessionMeta: dependencies.resolveSessionMeta,
       includeSessionMeta: (runtimeConfig) => runtimeConfig.onlyCurrentModel,
+      credentialSource: dependencies.credentialSource,
+      tokenStorage: dependencies.tokenStorage,
     });
   }
 
@@ -409,6 +423,9 @@ export function createQuotaToastRuntime(
   }): Promise<QuotaToastCollectionResult> {
     if (!configLoaded) {
       await refreshConfig();
+      if (disposed) {
+        return emptyCollectionResult({ message: null, retryable: false });
+      }
     }
 
     if (!configLoaded) {
@@ -458,16 +475,19 @@ export function createQuotaToastRuntime(
       sessionID: params.sessionID,
       sessionMeta: params.sessionMeta,
     });
+    if (disposed) return emptyCollectionResult({ message: null, retryable: false });
     const collection = await collectQuotaToastMessage({
       trigger: params.trigger,
       runtime,
       bypassProviderCache: params.bypassProviderCache,
     });
+    if (disposed) return emptyCollectionResult({ message: null, retryable: false });
 
-    if (collection.shouldReconcileDetectedProviders) {
+    if (collection.shouldReconcileDetectedProviders && !disposed) {
       await dependencies.reconcileDetectedProviders(collection.detectedProviderIds);
     }
-    if (runtime.config.showSessionTokens) {
+    if (disposed) return emptyCollectionResult({ message: null, retryable: false });
+    if (runtime.config.showSessionTokens && !disposed) {
       dependencies.setSessionTokenError(collection.sessionTokenError);
     }
 
@@ -480,6 +500,7 @@ export function createQuotaToastRuntime(
     consumedDeferredRetry: boolean;
     trigger: string;
   }): Promise<void> {
+    if (disposed) return;
     const existing = deferredQuotaRefreshes.get(params.sessionID);
 
     if (!params.result.retryable) {
@@ -511,6 +532,7 @@ export function createQuotaToastRuntime(
   }
 
   function triggerMaintainerAnnouncementToastFallback(
+    sessionID: string,
     trigger: string,
     detectedProviderIds: string[],
     runtimeConfig: QuotaToastConfig,
@@ -551,7 +573,7 @@ export function createQuotaToastRuntime(
         }
 
         const tuiDiagnostics = await inspectTuiConfig({ roots: dependencies.roots() });
-        if (tuiDiagnostics.quotaPluginConfigured) {
+        if (disposed || tuiDiagnostics.quotaPluginConfigured) {
           maintainerAnnouncementToastFallback.pending = false;
           return;
         }
@@ -563,6 +585,7 @@ export function createQuotaToastRuntime(
           message: sanitizeDisplayText(message),
           variant: "info",
           duration: runtimeConfig.toastDurationMs,
+          sessionID,
         });
         maintainerAnnouncementToastFallback.pending = false;
         await dependencies.log("Displayed maintainer announcement fallback toast", { trigger });
@@ -582,6 +605,7 @@ export function createQuotaToastRuntime(
     trigger: string;
     plan: QuotaToastEmissionPlan;
   }): Promise<void> {
+    if (disposed) return;
     const {
       config: runtimeConfig,
       message,
@@ -607,23 +631,23 @@ export function createQuotaToastRuntime(
       }
     }
 
-    if (params.plan.deferredRetryResult) {
-      await dependencies.log("Deferred quota refresh did not produce reportable data", {
-        sessionID: params.sessionID,
-        trigger: params.trigger,
-        retryable: params.plan.deferredRetryResult.retryable,
-        retryReason: params.plan.deferredRetryResult.retryReason,
-      });
+    if (disposed || params.plan.deferredRetryResult) {
+      if (!disposed && params.plan.deferredRetryResult) {
+        await dependencies.log("Deferred quota refresh did not produce reportable data", {
+          sessionID: params.sessionID,
+          trigger: params.trigger,
+          retryable: params.plan.deferredRetryResult.retryable,
+          retryReason: params.plan.deferredRetryResult.retryReason,
+        });
+      }
       return;
     }
 
-    if (!message) {
-      await dependencies.log("No quota message to display", { trigger: params.trigger });
-      return;
-    }
-
-    if (!runtimeConfig.enableToast) {
-      await dependencies.log("Toast disabled (enableToast=false)", { trigger: params.trigger });
+    if (!message || !runtimeConfig.enableToast) {
+      await dependencies.log(
+        message ? "Toast disabled (enableToast=false)" : "No quota message to display",
+        { trigger: params.trigger },
+      );
       return;
     }
 
@@ -635,26 +659,30 @@ export function createQuotaToastRuntime(
         message: sanitizeDisplayText(message),
         variant: "info",
         duration: runtimeConfig.toastDurationMs,
+        sessionID: params.sessionID,
       });
+      if (disposed) return;
       triggerMaintainerAnnouncementToastFallback(
+        params.sessionID,
         params.trigger,
         detectedProviderIds,
         runtimeConfig,
       );
       await dependencies.log("Displayed quota toast", { message, trigger: params.trigger });
-      if (resetNotification) {
-        await dependencies.showToast({
-          title: "Quota available",
-          message: sanitizeDisplayText(resetNotification),
-          variant: "success",
-          duration: runtimeConfig.toastDurationMs,
-        });
-        await dependencies.log("Displayed quota reset notification", {
-          message: resetNotification,
-          trigger: params.trigger,
-        });
-      }
+      if (disposed || !resetNotification) return;
+      await dependencies.showToast({
+        title: "Quota available",
+        message: sanitizeDisplayText(resetNotification),
+        variant: "success",
+        duration: runtimeConfig.toastDurationMs,
+        sessionID: params.sessionID,
+      });
+      await dependencies.log("Displayed quota reset notification", {
+        message: resetNotification,
+        trigger: params.trigger,
+      });
     } catch (error) {
+      if (disposed) return;
       await dependencies.log("Failed to show toast", {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -666,10 +694,11 @@ export function createQuotaToastRuntime(
     trigger: string;
     deferredRetry?: boolean;
   }): Promise<QuotaToastEmissionPlan | null> {
+    if (disposed) return null;
     if (!configLoaded) {
       await refreshConfig();
+      if (disposed) return null;
     }
-
     if (!config.enabled) {
       clearDeferredQuotaRefresh(params.sessionID);
       return null;
@@ -702,7 +731,9 @@ export function createQuotaToastRuntime(
     };
 
     try {
-      if (await dependencies.isSubagentSession(params.sessionID)) {
+      const isSubagent = await dependencies.isSubagentSession(params.sessionID);
+      if (disposed) return null;
+      if (isSubagent) {
         if (consumedDeferredRetry) {
           clearDeferredQuotaRefresh(params.sessionID);
         }
@@ -714,10 +745,12 @@ export function createQuotaToastRuntime(
       }
 
       const sessionMeta = await dependencies.resolveSessionMeta(params.sessionID);
+      if (disposed) return null;
       const bypassForLiveLocalUsage = await shouldBypassToastCacheForLiveLocalUsage({
         sessionID: params.sessionID,
         sessionMeta,
       });
+      if (disposed) return null;
       const bypassMessageCache = config.debug || consumedDeferredRetry || bypassForLiveLocalUsage;
       const bypassProviderCache = consumedDeferredRetry || bypassForLiveLocalUsage;
       const toastCacheKey = buildToastCacheKey({
@@ -759,6 +792,7 @@ export function createQuotaToastRuntime(
             return cachedMessage;
           })();
 
+      if (disposed) return null;
       if (fetchResult) {
         detectedProviderIdsByToastCacheKey.set(toastCacheKey, [...fetchResult.detectedProviderIds]);
         await reconcileDeferredQuotaRefresh({
@@ -767,6 +801,7 @@ export function createQuotaToastRuntime(
           consumedDeferredRetry,
           trigger: params.trigger,
         });
+        if (disposed) return null;
       }
 
       planPrepared = true;
@@ -797,8 +832,9 @@ export function createQuotaToastRuntime(
     trigger: string;
     deferredRetry?: boolean;
   }): Promise<void> {
+    if (disposed) return;
     const plan = await prepareTrigger(params);
-    if (!plan) return;
+    if (!plan || disposed) return;
 
     try {
       await emitQuotaToastPlan({ ...params, plan });
@@ -808,10 +844,19 @@ export function createQuotaToastRuntime(
   }
 
   async function handleTrigger(params: { sessionID: string; trigger: string }): Promise<void> {
+    if (disposed) return;
     await handleTriggerInternal(params);
   }
 
-  return { handleTrigger };
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    for (const sessionID of [...deferredQuotaRefreshes.keys()]) {
+      clearDeferredQuotaRefresh(sessionID);
+    }
+  }
+
+  return { handleTrigger, dispose };
 }
 
 export function formatQuotaToastDebugInfo(params: {
@@ -865,6 +910,8 @@ export async function collectQuotaToastMessage(params: {
     formatStyle: resolveQuotaFormatStyle(runtimeConfig.formatStyle),
     bypassProviderCache: params.bypassProviderCache,
     providers: params.runtime.providers,
+    credentialSource: params.runtime.credentialSource,
+    tokenStorage: params.runtime.tokenStorage,
   });
   const {
     selection,

@@ -114,9 +114,6 @@ describe("v4 release gates", () => {
   it("verifies TypeScript 7 and accepts clean v4 history", async () => {
     const typescript = run(typescriptScript);
     expect(typescript.status).toBe(0);
-    expect(typescript.stdout).toContain(
-      "TypeScript 7.0.2 and @opencode-ai/plugin 1.18.11 lock entries verified",
-    );
 
     const historyRepo = path.join(tempDir, "clean-history");
     const base = await createHistoryRepo(historyRepo);

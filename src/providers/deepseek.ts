@@ -14,12 +14,14 @@ import type {
   AccountingComponent,
   AccountingMetadata,
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
 } from "../lib/entries.js";
 import { isCanonicalProviderAvailable } from "../lib/provider-availability.js";
 import { modelProviderIncludesAny } from "../lib/provider-model-matching.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   attemptedResult,
   mapNullableProviderResult,
@@ -116,7 +118,8 @@ export const deepseekProvider: QuotaProvider = {
   id: "deepseek",
 
   async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
-    // Check if the deepseek provider exists in opencode config
+    const fromSource = await isAvailableFromCredentials(ctx, "deepseek", "authoritative");
+    if (fromSource !== undefined) return fromSource;
     const providerAvailable = await isCanonicalProviderAvailable({
       ctx,
       providerId: "deepseek",
@@ -131,7 +134,26 @@ export const deepseekProvider: QuotaProvider = {
     return modelProviderIncludesAny(model, ["deepseek"]);
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "deepseek",
+      mode: "authoritative",
+      queryApiKey: async (apiKey, label) =>
+        mapNullableProviderResult(
+          await queryDeepSeekBalance({
+            requestTimeoutMs: ctx.config?.requestTimeoutMs,
+            apiKey,
+          }),
+          { errorLabel: label, onSuccess: buildDeepSeekResult },
+        ),
+    });
+    if (injected) return injected;
+
     const diagnostics = await getDeepSeekKeyDiagnostics().catch(() => ({
       configured: false,
       source: null,

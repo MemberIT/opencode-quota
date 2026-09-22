@@ -160,7 +160,7 @@ describe("/quota command behavior", () => {
       | undefined;
     vi.spyOn(runtimeModule, "createQuotaToastRuntime").mockImplementation((dependencies) => {
       runtimeDependencies = dependencies;
-      return { handleTrigger };
+      return { handleTrigger, dispose: vi.fn() };
     });
     const dialogModule = await import("../src/lib/quota-dialog-commands.js");
     const buildDialogOutput = vi
@@ -239,7 +239,7 @@ describe("/quota command behavior", () => {
     expect(handleTrigger).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps pending runtime work alive when adapter dispose releases only telemetry", async () => {
+  it("cancels deferred quota refresh on unload so no toast fires after dispose", async () => {
     vi.useFakeTimers();
     try {
       mocks.loadConfig.mockResolvedValueOnce({
@@ -274,8 +274,8 @@ describe("/quota command behavior", () => {
       expect(mocks.disposeQuotaTelemetryOwner).toHaveBeenCalledWith(client);
 
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(provider.fetch).toHaveBeenCalledTimes(2);
-      expect(getToastMessage(client, 1)).toContain("After dispose");
+      expect(provider.fetch).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(client.tui.showToast.mock.calls)).not.toContain("After dispose");
     } finally {
       vi.useRealTimers();
     }

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "./atomic-json.js";
+import { nativeCredentialModeForProvider } from "./credential-source.js";
 import type {
   QuotaProvider,
   QuotaProviderCacheContext,
@@ -268,22 +269,30 @@ async function isProviderCacheScopeCurrent(
   provider: QuotaProvider,
   ctx: QuotaProviderContext,
   scope: Exclude<ProviderCacheScope, null>,
+  cacheContext: QuotaProviderCacheContext,
 ): Promise<boolean> {
   if (provider.cachePolicy?.kind === "account-neutral") return true;
   if (provider.cachePolicy?.kind !== "resolved-auth") return false;
   try {
-    const runtimeEligibleQuotaProviders = await resolveRuntimeEligibleQuotaProviders(
-      provider.id,
-      ctx,
-    );
-    if (runtimeEligibleQuotaProviders === null) return false;
+    if (cacheContext.runtimeEligibleQuotaProviders === null) return false;
     return (
-      (await provider.cachePolicy.resolveIdentity(ctx, { runtimeEligibleQuotaProviders })) ===
-      scope.resolvedAuthIdentity
+      (await provider.cachePolicy.resolveIdentity(ctx, cacheContext)) === scope.resolvedAuthIdentity
     );
   } catch {
     return false;
   }
+}
+
+async function buildProviderCacheContext(
+  provider: QuotaProvider,
+  ctx: QuotaProviderContext,
+  runtimeEligibleQuotaProviders?: readonly QuotaProviderDefinition[],
+): Promise<QuotaProviderCacheContext> {
+  const cacheContext: QuotaProviderCacheContext = { runtimeEligibleQuotaProviders };
+  if (ctx.credentialSource && nativeCredentialModeForProvider(provider.id)) {
+    cacheContext.credentialSnapshot = await ctx.credentialSource.resolve(provider.id);
+  }
+  return cacheContext;
 }
 
 function getProcessLocalRuntimeOwner(ctx: QuotaProviderContext): object | null {
@@ -354,9 +363,10 @@ export async function fetchQuotaProviderResult(params: {
   const { provider, ctx, ttlMs, bypassCache = false } = params;
 
   const fetchUncached = async (
-    cacheContext: QuotaProviderCacheContext = {},
+    cacheContext?: QuotaProviderCacheContext,
   ): Promise<QuotaProviderResult> => {
-    const snapshot = await fetchValidatedProviderResult(provider, ctx, cacheContext);
+    const context = cacheContext ?? (await buildProviderCacheContext(provider, ctx));
+    const snapshot = await fetchValidatedProviderResult(provider, ctx, context);
     rememberProcessLocalLatest({ provider, ctx, result: snapshot });
     publishQuotaTelemetry({
       ctx,
@@ -375,7 +385,11 @@ export async function fetchQuotaProviderResult(params: {
   );
   if (runtimeEligibleQuotaProviders === null) return fetchUncached();
 
-  const cacheContext: QuotaProviderCacheContext = { runtimeEligibleQuotaProviders };
+  const cacheContext = await buildProviderCacheContext(
+    provider,
+    ctx,
+    runtimeEligibleQuotaProviders,
+  );
   const scope = await resolveProviderCacheScope(provider, ctx, cacheContext);
   if (!scope) return fetchUncached(cacheContext);
 
@@ -386,7 +400,7 @@ export async function fetchQuotaProviderResult(params: {
 
   if (isLiveLocalUsageProviderId(provider.id)) {
     const snapshot = await fetchValidatedProviderResult(provider, ctx, cacheContext);
-    if (!(await isProviderCacheScopeCurrent(provider, ctx, scope))) {
+    if (!(await isProviderCacheScopeCurrent(provider, ctx, scope, cacheContext))) {
       return snapshot;
     }
     const entry = encodePersistedQuotaProviderCacheEntry({
@@ -491,7 +505,7 @@ export async function fetchQuotaProviderResult(params: {
     if (
       !snapshot.attempted ||
       snapshot.entries.length === 0 ||
-      !(await isProviderCacheScopeCurrent(provider, ctx, scope))
+      !(await isProviderCacheScopeCurrent(provider, ctx, scope, cacheContext))
     ) {
       inMemoryCache.delete(key);
       await safeRm(getQuotaProviderStateCacheFilePath(provider.id, key));

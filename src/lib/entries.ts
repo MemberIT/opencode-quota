@@ -1,3 +1,4 @@
+import type { CredentialSource, ResolvedCredential } from "./credential-source.js";
 import type { QuotaProviderDefinition } from "./quota-providers.js";
 import type { QuotaTelemetryToken } from "./quota-telemetry.js";
 import type { ResolvedAuthIdentity } from "./resolved-auth-identity.js";
@@ -361,10 +362,13 @@ export interface QuotaProviderContext {
   client: {
     config: {
       providers: () => Promise<{ data?: { providers: Array<{ id: string }> } }>;
-      get: () => Promise<{ data?: { model?: string } }>;
+      get?: () => Promise<{ data?: { model?: string } }>;
     };
   };
   resolveRuntimeProviderIds: RuntimeProviderIdResolver;
+  credentialSource?: CredentialSource;
+  /** Host-neutral token DB access; concrete type is owned by TokenCore. */
+  tokenStorage?: { getDbPath(): string };
   config: {
     googleModels: string[];
     anthropicBinaryPath?: string;
@@ -389,6 +393,7 @@ export interface QuotaProviderContext {
 
 export interface QuotaProviderCacheContext {
   runtimeEligibleQuotaProviders?: readonly QuotaProviderDefinition[];
+  credentialSnapshot?: readonly ResolvedCredential[];
 }
 
 export type QuotaProviderCachePolicy =

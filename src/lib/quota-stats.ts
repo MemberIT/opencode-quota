@@ -12,7 +12,7 @@ import {
   listProvidersForModelId,
   lookupCost,
 } from "./modelsdev-pricing.js";
-import type { OpenCodeMessage } from "./opencode-storage.js";
+import type { OpenCodeMessage, OpenCodeTokenStorage } from "./opencode-storage.js";
 import {
   getOpenCodeDbPath,
   iterAssistantMessages,
@@ -28,6 +28,32 @@ import { calculateUsdFromTokenBuckets } from "./token-cost.js";
 // Re-export for consumers
 export { SessionNotFoundError } from "./opencode-storage.js";
 export type { TokenBuckets } from "./token-buckets.js";
+
+export type TokenStorageOptions = {
+  tokenStorage?: OpenCodeTokenStorage;
+};
+
+function resolveTokenStorage(
+  tokenStorage?: OpenCodeTokenStorage,
+): Pick<
+  OpenCodeTokenStorage,
+  | "getDbPath"
+  | "iterAssistantMessages"
+  | "iterAssistantMessageBatches"
+  | "iterAssistantMessagesForSession"
+  | "iterAssistantMessagesForSessions"
+  | "readAllSessionsIndex"
+> {
+  return (
+    tokenStorage ?? {
+      getDbPath: getOpenCodeDbPath,
+      iterAssistantMessages,
+      iterAssistantMessagesForSession,
+      iterAssistantMessagesForSessions,
+      readAllSessionsIndex,
+    }
+  );
+}
 
 export type PricedKey = {
   provider: string;
@@ -527,15 +553,19 @@ function compareSessionCreatedAt(
   return a.id.localeCompare(b.id);
 }
 
-export async function resolveSessionTree(rootSessionID: string): Promise<SessionTreeNode[]> {
+export async function resolveSessionTree(
+  rootSessionID: string,
+  options?: TokenStorageOptions,
+): Promise<SessionTreeNode[]> {
   if (!rootSessionID.startsWith("ses_")) {
     throw new SessionNotFoundError(rootSessionID, "(invalid session ID format)");
   }
 
-  const sessionsIdx = await readAllSessionsIndex();
+  const storage = resolveTokenStorage(options?.tokenStorage);
+  const sessionsIdx = await storage.readAllSessionsIndex();
   const root = sessionsIdx[rootSessionID];
   if (!root) {
-    throw new SessionNotFoundError(rootSessionID, getOpenCodeDbPath());
+    throw new SessionNotFoundError(rootSessionID, storage.getDbPath());
   }
 
   const childrenByParentID = new Map<string, Array<(typeof sessionsIdx)[string]>>();
@@ -582,29 +612,41 @@ export async function aggregateUsage(params: {
   untilMs?: number;
   sessionID?: string;
   sessionIDs?: string[];
+  tokenStorage?: OpenCodeTokenStorage;
 }): Promise<AggregateResult> {
   if (params.sessionID && params.sessionIDs?.length) {
     throw new Error("aggregateUsage received both sessionID and sessionIDs");
   }
 
-  // Use session-scoped iterators when filtering by session ids for better performance.
-  let messages: OpenCodeMessage[];
-  if (params.sessionIDs) {
-    messages = await iterAssistantMessagesForSessions({
-      sessionIDs: params.sessionIDs,
+  const storage = resolveTokenStorage(params.tokenStorage);
+  let batches: AsyncIterable<readonly OpenCodeMessage[]> | readonly (readonly OpenCodeMessage[])[];
+  if (!params.sessionID && !params.sessionIDs && storage.iterAssistantMessageBatches) {
+    batches = storage.iterAssistantMessageBatches({
       sinceMs: params.sinceMs,
       untilMs: params.untilMs,
     });
+  } else if (params.sessionIDs) {
+    batches = [
+      await storage.iterAssistantMessagesForSessions({
+        sessionIDs: params.sessionIDs,
+        sinceMs: params.sinceMs,
+        untilMs: params.untilMs,
+      }),
+    ];
   } else if (params.sessionID) {
-    messages = await iterAssistantMessagesForSession({
-      sessionID: params.sessionID,
-      sinceMs: params.sinceMs,
-      untilMs: params.untilMs,
-    });
+    batches = [
+      await storage.iterAssistantMessagesForSession({
+        sessionID: params.sessionID,
+        sinceMs: params.sinceMs,
+        untilMs: params.untilMs,
+      }),
+    ];
   } else {
-    messages = await iterAssistantMessages({ sinceMs: params.sinceMs, untilMs: params.untilMs });
+    batches = [
+      await storage.iterAssistantMessages({ sinceMs: params.sinceMs, untilMs: params.untilMs }),
+    ];
   }
-  const sessionsIdx = await readAllSessionsIndex();
+  const sessionsIdx = await storage.readAllSessionsIndex();
 
   const byModel = new Map<string, AggregateRow>();
   const bySession = new Map<string, SessionRow>();
@@ -619,148 +661,154 @@ export async function aggregateUsage(params: {
   let costTotal = 0;
   const resolutionCache = new Map<string, PricingResolution>();
 
-  for (const msg of messages) {
-    const tokens = tokenBucketsFromMessage(msg);
-    const sid = msg.sessionID;
-    const sessionTitle = sessionsIdx[sid]?.title;
-    const existingSessionRow = bySession.get(sid);
-    if (existingSessionRow) {
-      existingSessionRow.tokens = addTokenBuckets(existingSessionRow.tokens, tokens);
-      existingSessionRow.messageCount += 1;
-    } else {
-      bySession.set(sid, {
-        sessionID: sid,
-        title: sessionTitle,
-        tokens,
-        costUsd: 0,
-        messageCount: 1,
-      });
-    }
-
-    const cacheKey = `${msg.providerID ?? ""}|||${msg.modelID ?? ""}`;
-    const cached = resolutionCache.get(cacheKey);
-    const mapping =
-      cached ?? resolvePricingKey({ providerID: msg.providerID, modelID: msg.modelID });
-    if (!cached) resolutionCache.set(cacheKey, mapping);
-
-    if (!mapping.ok) {
-      unknownTotals = addTokenBuckets(unknownTotals, tokens);
-      const k = JSON.stringify(mapping.unknown);
-      const row = unknown.get(k);
-      if (row) {
-        row.tokens = addTokenBuckets(row.tokens, tokens);
-        row.messageCount += 1;
+  let messageCount = 0;
+  const sessionIds = new Set<string>();
+  for await (const messages of batches) {
+    messageCount += messages.length;
+    for (const msg of messages) {
+      sessionIds.add(msg.sessionID);
+      const tokens = tokenBucketsFromMessage(msg);
+      const sid = msg.sessionID;
+      const sessionTitle = sessionsIdx[sid]?.title;
+      const existingSessionRow = bySession.get(sid);
+      if (existingSessionRow) {
+        existingSessionRow.tokens = addTokenBuckets(existingSessionRow.tokens, tokens);
+        existingSessionRow.messageCount += 1;
       } else {
-        unknown.set(k, { key: mapping.unknown, tokens, messageCount: 1 });
+        bySession.set(sid, {
+          sessionID: sid,
+          title: sessionTitle,
+          tokens,
+          costUsd: 0,
+          messageCount: 1,
+        });
       }
-      continue;
-    }
 
-    const priced = calculateCostUsd({
-      provider: mapping.key.provider,
-      model: mapping.key.model,
-      tokens,
-    });
-    if (!priced.ok) {
-      const classification = classifyMissingPricing({
-        mappedProvider: mapping.key.provider,
-        mappedModel: mapping.key.model,
-      });
+      const cacheKey = `${msg.providerID ?? ""}|||${msg.modelID ?? ""}`;
+      const cached = resolutionCache.get(cacheKey);
+      const mapping =
+        cached ?? resolvePricingKey({ providerID: msg.providerID, modelID: msg.modelID });
+      if (!cached) resolutionCache.set(cacheKey, mapping);
 
-      if (classification.kind === "unpriced") {
-        unpricedTotals = addTokenBuckets(unpricedTotals, tokens);
-        const rowKey: UnpricedKey = {
-          sourceProviderID: msg.providerID ?? "unknown",
-          sourceModelID: msg.modelID ?? "unknown",
-          mappedProvider: mapping.key.provider,
-          mappedModel: mapping.key.model,
-          reason: classification.reason,
-        };
-        const k = JSON.stringify(rowKey);
-        const row = unpriced.get(k);
+      if (!mapping.ok) {
+        unknownTotals = addTokenBuckets(unknownTotals, tokens);
+        const k = JSON.stringify(mapping.unknown);
+        const row = unknown.get(k);
         if (row) {
           row.tokens = addTokenBuckets(row.tokens, tokens);
           row.messageCount += 1;
         } else {
-          unpriced.set(k, { key: rowKey, tokens, messageCount: 1 });
+          unknown.set(k, { key: mapping.unknown, tokens, messageCount: 1 });
         }
         continue;
       }
 
-      // Mapping succeeded but pricing missing.
-      unknownTotals = addTokenBuckets(unknownTotals, tokens);
-      const unk: UnknownKey = {
-        sourceProviderID: msg.providerID ?? "unknown",
-        sourceModelID: msg.modelID ?? "unknown",
-        mappedProvider: mapping.key.provider,
-        mappedModel: mapping.key.model,
-      };
-      const k = JSON.stringify(unk);
-      const row = unknown.get(k);
-      if (row) {
-        row.tokens = addTokenBuckets(row.tokens, tokens);
-        row.messageCount += 1;
-      } else {
-        unknown.set(k, { key: unk, tokens, messageCount: 1 });
+      const priced = calculateCostUsd({
+        provider: mapping.key.provider,
+        model: mapping.key.model,
+        tokens,
+      });
+      if (!priced.ok) {
+        const classification = classifyMissingPricing({
+          mappedProvider: mapping.key.provider,
+          mappedModel: mapping.key.model,
+        });
+
+        if (classification.kind === "unpriced") {
+          unpricedTotals = addTokenBuckets(unpricedTotals, tokens);
+          const rowKey: UnpricedKey = {
+            sourceProviderID: msg.providerID ?? "unknown",
+            sourceModelID: msg.modelID ?? "unknown",
+            mappedProvider: mapping.key.provider,
+            mappedModel: mapping.key.model,
+            reason: classification.reason,
+          };
+          const k = JSON.stringify(rowKey);
+          const row = unpriced.get(k);
+          if (row) {
+            row.tokens = addTokenBuckets(row.tokens, tokens);
+            row.messageCount += 1;
+          } else {
+            unpriced.set(k, { key: rowKey, tokens, messageCount: 1 });
+          }
+          continue;
+        }
+
+        // Mapping succeeded but pricing missing.
+        unknownTotals = addTokenBuckets(unknownTotals, tokens);
+        const unk: UnknownKey = {
+          sourceProviderID: msg.providerID ?? "unknown",
+          sourceModelID: msg.modelID ?? "unknown",
+          mappedProvider: mapping.key.provider,
+          mappedModel: mapping.key.model,
+        };
+        const k = JSON.stringify(unk);
+        const row = unknown.get(k);
+        if (row) {
+          row.tokens = addTokenBuckets(row.tokens, tokens);
+          row.messageCount += 1;
+        } else {
+          unknown.set(k, { key: unk, tokens, messageCount: 1 });
+        }
+        continue;
       }
-      continue;
-    }
 
-    pricedTotals = addTokenBuckets(pricedTotals, tokens);
-    costTotal += priced.costUsd;
+      pricedTotals = addTokenBuckets(pricedTotals, tokens);
+      costTotal += priced.costUsd;
 
-    // Tokscale-style: key by OpenCode source provider + source model id.
-    const srcProviderID = msg.providerID ?? "unknown";
-    const srcModelID = msg.modelID ?? "unknown";
-    const srcModelKey = `${srcProviderID}\n${srcModelID}`;
-    const sm = bySourceModel.get(srcModelKey);
-    if (sm) {
-      sm.tokens = addTokenBuckets(sm.tokens, tokens);
-      sm.costUsd += priced.costUsd;
-      sm.messageCount += 1;
-    } else {
-      bySourceModel.set(srcModelKey, {
-        sourceProviderID: srcProviderID,
-        sourceModelID: srcModelID,
-        tokens,
-        costUsd: priced.costUsd,
-        messageCount: 1,
-      });
-    }
+      // Tokscale-style: key by OpenCode source provider + source model id.
+      const srcProviderID = msg.providerID ?? "unknown";
+      const srcModelID = msg.modelID ?? "unknown";
+      const srcModelKey = `${srcProviderID}\n${srcModelID}`;
+      const sm = bySourceModel.get(srcModelKey);
+      if (sm) {
+        sm.tokens = addTokenBuckets(sm.tokens, tokens);
+        sm.costUsd += priced.costUsd;
+        sm.messageCount += 1;
+      } else {
+        bySourceModel.set(srcModelKey, {
+          sourceProviderID: srcProviderID,
+          sourceModelID: srcModelID,
+          tokens,
+          costUsd: priced.costUsd,
+          messageCount: 1,
+        });
+      }
 
-    const srcProvider = srcProviderID;
-    const src = bySourceProvider.get(srcProvider);
-    if (src) {
-      src.tokens = addTokenBuckets(src.tokens, tokens);
-      src.costUsd += priced.costUsd;
-      src.messageCount += 1;
-    } else {
-      bySourceProvider.set(srcProvider, {
-        providerID: srcProvider,
-        tokens,
-        costUsd: priced.costUsd,
-        messageCount: 1,
-      });
-    }
+      const srcProvider = srcProviderID;
+      const src = bySourceProvider.get(srcProvider);
+      if (src) {
+        src.tokens = addTokenBuckets(src.tokens, tokens);
+        src.costUsd += priced.costUsd;
+        src.messageCount += 1;
+      } else {
+        bySourceProvider.set(srcProvider, {
+          providerID: srcProvider,
+          tokens,
+          costUsd: priced.costUsd,
+          messageCount: 1,
+        });
+      }
 
-    const modelKey = `${mapping.key.provider}/${mapping.key.model}`;
-    const existing = byModel.get(modelKey);
-    if (existing) {
-      existing.tokens = addTokenBuckets(existing.tokens, tokens);
-      existing.costUsd += priced.costUsd;
-      existing.messageCount += 1;
-    } else {
-      byModel.set(modelKey, {
-        key: mapping.key,
-        tokens,
-        costUsd: priced.costUsd,
-        messageCount: 1,
-      });
-    }
+      const modelKey = `${mapping.key.provider}/${mapping.key.model}`;
+      const existing = byModel.get(modelKey);
+      if (existing) {
+        existing.tokens = addTokenBuckets(existing.tokens, tokens);
+        existing.costUsd += priced.costUsd;
+        existing.messageCount += 1;
+      } else {
+        byModel.set(modelKey, {
+          key: mapping.key,
+          tokens,
+          costUsd: priced.costUsd,
+          messageCount: 1,
+        });
+      }
 
-    const s = bySession.get(sid);
-    if (s) {
-      s.costUsd += priced.costUsd;
+      const s = bySession.get(sid);
+      if (s) {
+        s.costUsd += priced.costUsd;
+      }
     }
   }
 
@@ -807,8 +855,8 @@ export async function aggregateUsage(params: {
       unknown: unknownTotals,
       unpriced: unpricedTotals,
       costUsd: costTotal,
-      messageCount: messages.length,
-      sessionCount: new Set(messages.map((m) => m.sessionID)).size,
+      messageCount,
+      sessionCount: sessionIds.size,
     },
     bySourceProvider: bySourceProviderRows,
     bySourceModel: bySourceModelRows,
@@ -908,18 +956,21 @@ function summarizeSessionTokenMessages(
 
 export async function getSessionTokenSummary(
   sessionID: string,
+  options?: TokenStorageOptions,
 ): Promise<SessionTokenSummary | null> {
-  // Use session-scoped iterator for better performance (only reads this session's directory)
-  const sessionMessages = await iterAssistantMessagesForSession({ sessionID });
+  const storage = resolveTokenStorage(options?.tokenStorage);
+  const sessionMessages = await storage.iterAssistantMessagesForSession({ sessionID });
   return summarizeSessionTokenMessages(sessionID, sessionMessages);
 }
 
 export async function getSessionTreeTokenSummary(
   rootSessionID: string,
+  options?: TokenStorageOptions,
 ): Promise<SessionTokenSummary | null> {
+  const storage = resolveTokenStorage(options?.tokenStorage);
   const sessionIDs = [
-    ...new Set((await resolveSessionTree(rootSessionID)).map((node) => node.sessionID)),
+    ...new Set((await resolveSessionTree(rootSessionID, options)).map((node) => node.sessionID)),
   ];
-  const sessionMessages = await iterAssistantMessagesForSessions({ sessionIDs });
+  const sessionMessages = await storage.iterAssistantMessagesForSessions({ sessionIDs });
   return summarizeSessionTokenMessages(rootSessionID, sessionMessages);
 }

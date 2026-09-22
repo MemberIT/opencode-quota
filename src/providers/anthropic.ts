@@ -5,6 +5,7 @@
  */
 
 import {
+  type AnthropicQuotaResult,
   getAnthropicDiagnostics,
   hasAnthropicCredentialsConfigured,
   queryAnthropicQuota,
@@ -12,14 +13,17 @@ import {
 import { sanitizeDisplayText } from "../lib/display-sanitize.js";
 import type {
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
 } from "../lib/entries.js";
 import { isCanonicalProviderAvailable } from "../lib/provider-availability.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   attemptedErrorResult,
   attemptedResult,
+  mapNullableProviderResult,
   notAttemptedResult,
   statusDetailsFromRecord,
   withStatusDetails,
@@ -29,10 +33,71 @@ export function getAnthropicNoDataMessage(): string {
   return "Quota unavailable via local Claude CLI or OAuth credentials";
 }
 
+function mapAnthropicQuota(
+  result: AnthropicQuotaResult,
+  group: string,
+  acquisitionMethod: QuotaToastEntry["accounting"]["acquisitionMethod"],
+): QuotaProviderResult {
+  const accounting = {
+    resultType: "quota" as const,
+    acquisitionMethod,
+    ownership: "maintained" as const,
+    authority: "provider_reported" as const,
+  };
+  const entries: QuotaToastEntry[] = [
+    {
+      accounting: { ...accounting },
+      name: `${group} 5h`,
+      group,
+      label: "5h:",
+      percentRemaining: result.five_hour.percentRemaining,
+      resetTimeIso: result.five_hour.resetTimeIso,
+    },
+    {
+      accounting: { ...accounting },
+      name: `${group} Weekly`,
+      group,
+      label: "Weekly:",
+      percentRemaining: result.seven_day.percentRemaining,
+      resetTimeIso: result.seven_day.resetTimeIso,
+    },
+  ];
+
+  if (result.extra_usage) {
+    entries.push({
+      accounting: { ...accounting },
+      name: `${group} Usage Credits`,
+      group: `${group} Usage Credits`,
+      label: "Monthly:",
+      percentRemaining: result.extra_usage.percentRemaining,
+    });
+  }
+
+  if (result.fable_weekly) {
+    entries.push({
+      accounting: { ...accounting },
+      name: `${group} Fable Weekly`,
+      group,
+      label: "Fable:",
+      semantic: {
+        metric: { kind: "named", name: "Fable weekly" },
+        prominence: "primary",
+      },
+      percentRemaining: result.fable_weekly.percentRemaining,
+      resetTimeIso: result.fable_weekly.resetTimeIso,
+    });
+  }
+
+  return attemptedResult(entries);
+}
+
 export const anthropicProvider: QuotaProvider = {
   id: "anthropic",
 
   async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(ctx, "anthropic", "local-if-empty");
+    if (fromSource !== undefined) return fromSource;
+
     const providerAvailable = await isCanonicalProviderAvailable({
       ctx,
       providerId: "anthropic",
@@ -51,7 +116,29 @@ export const anthropicProvider: QuotaProvider = {
     return model.toLowerCase().startsWith("anthropic/");
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "anthropic",
+      mode: "local-if-empty",
+      queryOAuth: async (access, label) =>
+        mapNullableProviderResult(
+          await queryAnthropicQuota({
+            accessToken: access,
+            requestTimeoutMs: ctx.config?.requestTimeoutMs,
+          }),
+          {
+            errorLabel: label,
+            onSuccess: (result) => mapAnthropicQuota(result, label, "remote_api"),
+          },
+        ),
+    });
+    if (injected) return injected;
+
     const options = {
       binaryPath: ctx.config?.anthropicBinaryPath,
       requestTimeoutMs: ctx.config?.requestTimeoutMs,
@@ -99,70 +186,6 @@ export const anthropicProvider: QuotaProvider = {
       return withStatusDetails(attemptedErrorResult("Claude", result.error), statusDetails);
     }
 
-    const entries: QuotaToastEntry[] = [
-      {
-        accounting: {
-          resultType: "quota",
-          acquisitionMethod,
-          ownership: "maintained",
-          authority: "provider_reported",
-        },
-        name: "Claude 5h",
-        group: "Claude",
-        label: "5h:",
-        percentRemaining: result.five_hour.percentRemaining,
-        resetTimeIso: result.five_hour.resetTimeIso,
-      },
-      {
-        accounting: {
-          resultType: "quota",
-          acquisitionMethod,
-          ownership: "maintained",
-          authority: "provider_reported",
-        },
-        name: "Claude Weekly",
-        group: "Claude",
-        label: "Weekly:",
-        percentRemaining: result.seven_day.percentRemaining,
-        resetTimeIso: result.seven_day.resetTimeIso,
-      },
-    ];
-
-    if (result.extra_usage) {
-      entries.push({
-        accounting: {
-          resultType: "quota",
-          acquisitionMethod,
-          ownership: "maintained",
-          authority: "provider_reported",
-        },
-        name: "Claude Usage Credits",
-        group: "Claude Usage Credits",
-        label: "Monthly:",
-        percentRemaining: result.extra_usage.percentRemaining,
-      });
-    }
-
-    if (result.fable_weekly) {
-      entries.push({
-        accounting: {
-          resultType: "quota",
-          acquisitionMethod,
-          ownership: "maintained",
-          authority: "provider_reported",
-        },
-        name: "Claude Fable Weekly",
-        group: "Claude",
-        label: "Fable:",
-        semantic: {
-          metric: { kind: "named", name: "Fable weekly" },
-          prominence: "primary",
-        },
-        percentRemaining: result.fable_weekly.percentRemaining,
-        resetTimeIso: result.fable_weekly.resetTimeIso,
-      });
-    }
-
-    return withStatusDetails(attemptedResult(entries), statusDetails);
+    return withStatusDetails(mapAnthropicQuota(result, "Claude", acquisitionMethod), statusDetails);
   },
 };

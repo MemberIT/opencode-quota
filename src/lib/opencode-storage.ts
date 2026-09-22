@@ -66,7 +66,35 @@ export type OpenCodeDbStats = {
   sessionCount: number;
   messageCount: number;
   assistantMessageCount: number;
+  status?: "ok" | "missing_db" | "missing_schema" | "unreadable";
 };
+
+export interface OpenCodeTokenStorage {
+  getDbPath(): string;
+  getDbStats(): Promise<OpenCodeDbStats>;
+  iterAssistantMessages(params: { sinceMs?: number; untilMs?: number }): Promise<OpenCodeMessage[]>;
+  iterCompletedAssistantMessages(params: {
+    completedSinceMs?: number;
+    completedUntilMs?: number;
+  }): Promise<OpenCodeMessage[]>;
+  iterAssistantMessagesForSession(params: {
+    sessionID: string;
+    sinceMs?: number;
+    untilMs?: number;
+  }): Promise<OpenCodeMessage[]>;
+  iterAssistantMessagesForSessions(params: {
+    sessionIDs: readonly string[];
+    sinceMs?: number;
+    untilMs?: number;
+  }): Promise<OpenCodeMessage[]>;
+  iterAssistantMessageBatches?(params: {
+    sinceMs?: number;
+    untilMs?: number;
+    sessionID?: string;
+    sessionIDs?: readonly string[];
+  }): AsyncIterable<readonly OpenCodeMessage[]>;
+  readAllSessionsIndex(): Promise<Record<string, OpenCodeSessionInfo>>;
+}
 
 export function getOpenCodeDataDirCandidates(): string[] {
   // OpenCode stores data under `${Global.Path.data}` which is `join(xdgData, "opencode")`.
@@ -325,6 +353,7 @@ export async function getOpenCodeDbStats(): Promise<OpenCodeDbStats> {
       sessionCount: 0,
       messageCount: 0,
       assistantMessageCount: 0,
+      status: "missing_db",
     };
   }
 
@@ -352,6 +381,7 @@ export async function getOpenCodeDbStats(): Promise<OpenCodeDbStats> {
       sessionCount: typeof sessionRow?.c === "number" ? sessionRow.c : 0,
       messageCount: typeof messageRow?.c === "number" ? messageRow.c : 0,
       assistantMessageCount: assistantCount,
+      status: "ok",
     };
   } finally {
     conn.close();
@@ -517,4 +547,16 @@ export async function readAllSessionsIndex(): Promise<Record<string, OpenCodeSes
   } finally {
     conn.close();
   }
+}
+
+export function createV1TokenStorage(): OpenCodeTokenStorage {
+  return {
+    getDbPath: getOpenCodeDbPath,
+    getDbStats: getOpenCodeDbStats,
+    iterAssistantMessages,
+    iterCompletedAssistantMessages,
+    iterAssistantMessagesForSession,
+    iterAssistantMessagesForSessions,
+    readAllSessionsIndex,
+  };
 }

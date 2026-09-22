@@ -4,6 +4,7 @@
 
 import type {
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
@@ -16,6 +17,7 @@ import {
   querySyntheticQuota,
 } from "../lib/synthetic.js";
 import type { SyntheticQuotaWindow } from "../lib/types.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import { attemptedResult, mapNullableProviderResult, withStatusDetails } from "./result-helpers.js";
 
 function formatSyntheticRoundedValue(value: number): string {
@@ -57,6 +59,8 @@ export const syntheticProvider: QuotaProvider = {
   id: "synthetic",
 
   async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(ctx, "synthetic", "authoritative");
+    if (fromSource !== undefined) return fromSource;
     const providerAvailable = await isCanonicalProviderAvailable({
       ctx,
       providerId: "synthetic",
@@ -71,7 +75,39 @@ export const syntheticProvider: QuotaProvider = {
     return modelProviderIncludesAny(model, ["synthetic"]);
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const mapSuccess = (result: {
+      windows: { fiveHour: SyntheticQuotaWindow; weekly: SyntheticQuotaWindow };
+    }) =>
+      attemptedResult(
+        [
+          toSyntheticEntry({ window: result.windows.fiveHour, suffix: "5h", label: "5h:" }),
+          toSyntheticEntry({
+            window: result.windows.weekly,
+            suffix: "Weekly",
+            label: "Weekly:",
+            currency: true,
+          }),
+        ],
+        [],
+        { singleWindowShowRight: true },
+      );
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "synthetic",
+      mode: "authoritative",
+      queryApiKey: async (apiKey, label) =>
+        mapNullableProviderResult(
+          await querySyntheticQuota({ requestTimeoutMs: ctx.config?.requestTimeoutMs, apiKey }),
+          { errorLabel: label, onSuccess: mapSuccess },
+        ),
+    });
+    if (injected) return injected;
+
     const diagnostics = await getSyntheticKeyDiagnostics().catch(() => ({
       configured: false,
       source: null,

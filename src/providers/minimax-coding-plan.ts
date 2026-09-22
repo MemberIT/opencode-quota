@@ -14,6 +14,7 @@ import type {
   AccountingUnit,
   AccountingWindow,
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderMatchContext,
   QuotaProviderResult,
@@ -36,6 +37,7 @@ import {
 } from "../lib/provider-availability.js";
 import { normalizeQuotaProviderId } from "../lib/provider-metadata.js";
 import { accountingDecimalFromNumber } from "./accounting-decimal.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   apiKeyStatusDetails,
   attemptedErrorResult,
@@ -419,6 +421,8 @@ function createMiniMaxProvider(spec: MiniMaxProviderSpec): QuotaProvider {
       if (!providerAvailable) {
         return false;
       }
+      const fromSource = await isAvailableFromCredentials(ctx, spec.id, "authoritative");
+      if (fromSource !== undefined) return fromSource;
 
       const auth = await spec.resolveAuthCached({
         maxAgeMs: DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS,
@@ -430,7 +434,29 @@ function createMiniMaxProvider(spec: MiniMaxProviderSpec): QuotaProvider {
       return matchesMiniMaxCurrentModel(model, spec, context);
     },
 
-    async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+    async fetch(
+      ctx: QuotaProviderContext,
+      cacheContext?: QuotaProviderCacheContext,
+    ): Promise<QuotaProviderResult> {
+      const injected = await fetchInjectedCredentials({
+        ctx,
+        cacheContext,
+        providerId: spec.id,
+        mode: "authoritative",
+        queryApiKey: async (apiKey, label) => {
+          const result = await queryMiniMaxQuota(apiKey, {
+            endpoint: spec.endpoint,
+            label,
+            requestTimeoutMs: ctx.config?.requestTimeoutMs,
+          });
+          if (result.errors.length > 0) {
+            return attemptedErrorResult(label, result.errors[0]?.message ?? "MiniMax API error");
+          }
+          return attemptedResult(result.entries);
+        },
+      });
+      if (injected) return injected;
+
       const diagnostics = await spec.getAuthDiagnostics({
         maxAgeMs: DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS,
       });

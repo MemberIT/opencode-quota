@@ -1,6 +1,7 @@
 import { sanitizeDisplayText } from "../lib/display-sanitize.js";
 import type {
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
@@ -12,15 +13,18 @@ import {
 } from "../lib/google-agy.js";
 import { inspectAgyCompanionPresence } from "../lib/google-agy-companion.js";
 import { parseProviderModelRef } from "../lib/provider-model-matching.js";
-import type { GoogleAgyQuotaBucket } from "../lib/types.js";
+import type { GoogleAgyQuotaBucket, GoogleAgyQuotaResult, GoogleAgyResult } from "../lib/types.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   createGoogleAccountLabelMap,
   formatGoogleAccountErrors,
   formatGoogleAccountLabel,
+  injectedGoogleAccount,
 } from "./google-account-format.js";
 import {
   attemptedErrorResult,
   attemptedResult,
+  mapNullableProviderResult,
   notAttemptedResult,
   statusDetailsFromRecord,
   withStatusDetails,
@@ -107,10 +111,59 @@ async function isAgyConfigured(ctx: QuotaProviderContext): Promise<boolean> {
   }
 }
 
+function mapAgyQuota(result: GoogleAgyQuotaResult): QuotaProviderResult {
+  const sortedBuckets = [...result.buckets].sort(compareBuckets);
+  const accountLabels = createGoogleAccountLabelMap(
+    [
+      ...sortedBuckets.map((bucket) => bucket.accountEmail),
+      ...(result.errors ?? []).map((error) => error.email),
+    ],
+    "domainHint",
+  );
+  const entries: QuotaToastEntry[] = sortedBuckets.map((bucket) => {
+    const accountLabel = formatAgyAccountLabel(bucket, accountLabels);
+    const right = formatRemainingAmount(bucket.remainingAmount);
+
+    return {
+      accounting: {
+        resultType: "quota",
+        acquisitionMethod: "remote_api",
+        ownership: "maintained",
+        authority: "provider_reported",
+        sourceId: `account-${bucket.accountIndex + 1}`,
+      },
+      name: `${bucket.family} (${accountLabel})`,
+      group: `AGY (${accountLabel}): ${formatAgyFamilyLabel(bucket.family)}`,
+      label: `${bucket.windowLabel}:`,
+      sortPriority: windowRank(bucket.window),
+      ...(right ? { right } : {}),
+      percentRemaining: bucket.percentRemaining,
+      resetTimeIso: bucket.resetTimeIso,
+    };
+  });
+
+  return attemptedResult(
+    entries,
+    formatGoogleAccountErrors(result.errors, "domainHint", accountLabels),
+    {
+      singleWindowShowRight: true,
+    },
+  );
+}
+
+function mapAgyQuery(result: GoogleAgyResult): QuotaProviderResult {
+  return mapNullableProviderResult(result, {
+    errorLabel: "Google AGY",
+    onSuccess: mapAgyQuota,
+  });
+}
+
 export const googleAgyProvider: QuotaProvider = {
   id: "google-agy",
 
   async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(ctx, "google-agy", "local-if-empty");
+    if (fromSource !== undefined) return fromSource;
     return await isAgyConfigured(ctx);
   },
 
@@ -118,7 +171,36 @@ export const googleAgyProvider: QuotaProvider = {
     return isAgyModel(model);
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const timeoutMs = ctx.config?.requestTimeoutMsConfigured
+      ? ctx.config.requestTimeoutMs
+      : undefined;
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "google-agy",
+      mode: "local-if-empty",
+      queryOAuth: async (
+        access: string,
+        label: string,
+        oauth: {
+          refresh?: string;
+          expires?: number;
+          metadata?: Readonly<Record<string, unknown>>;
+        } = {},
+      ) =>
+        mapAgyQuery(
+          await queryGoogleAgyQuota(ctx.client, {
+            requestTimeoutMs: timeoutMs,
+            accounts: [injectedGoogleAccount(access, label, oauth)],
+          }),
+        ),
+    });
+    if (injected) return injected;
+
     const [auth, companion] = await Promise.all([
       inspectAgyAuthPresence(ctx.client),
       inspectAgyCompanionPresence(),
@@ -138,9 +220,7 @@ export const googleAgyProvider: QuotaProvider = {
         companion.state !== "present" ? sanitizeDisplayText(companion.error) : undefined,
     });
     const result = await queryGoogleAgyQuota(ctx.client, {
-      requestTimeoutMs: ctx.config?.requestTimeoutMsConfigured
-        ? ctx.config.requestTimeoutMs
-        : undefined,
+      requestTimeoutMs: timeoutMs,
     });
 
     if (!result) {
@@ -151,45 +231,6 @@ export const googleAgyProvider: QuotaProvider = {
       return withStatusDetails(attemptedErrorResult("Google AGY", result.error), statusDetails);
     }
 
-    const sortedBuckets = [...result.buckets].sort(compareBuckets);
-    const accountLabels = createGoogleAccountLabelMap(
-      [
-        ...sortedBuckets.map((bucket) => bucket.accountEmail),
-        ...(result.errors ?? []).map((error) => error.email),
-      ],
-      "domainHint",
-    );
-    const entries: QuotaToastEntry[] = sortedBuckets.map((bucket) => {
-      const accountLabel = formatAgyAccountLabel(bucket, accountLabels);
-      const right = formatRemainingAmount(bucket.remainingAmount);
-
-      return {
-        accounting: {
-          resultType: "quota",
-          acquisitionMethod: "remote_api",
-          ownership: "maintained",
-          authority: "provider_reported",
-          sourceId: `account-${bucket.accountIndex + 1}`,
-        },
-        name: `${bucket.family} (${accountLabel})`,
-        group: `AGY (${accountLabel}): ${formatAgyFamilyLabel(bucket.family)}`,
-        label: `${bucket.windowLabel}:`,
-        sortPriority: windowRank(bucket.window),
-        ...(right ? { right } : {}),
-        percentRemaining: bucket.percentRemaining,
-        resetTimeIso: bucket.resetTimeIso,
-      };
-    });
-
-    return withStatusDetails(
-      attemptedResult(
-        entries,
-        formatGoogleAccountErrors(result.errors, "domainHint", accountLabels),
-        {
-          singleWindowShowRight: true,
-        },
-      ),
-      statusDetails,
-    );
+    return withStatusDetails(mapAgyQuota(result), statusDetails);
   },
 };

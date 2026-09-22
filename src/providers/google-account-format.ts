@@ -75,3 +75,48 @@ export function formatGoogleAccountErrors(
     message: error.error,
   }));
 }
+
+export type InjectedGoogleQuotaAccount = {
+  email?: string;
+  refreshToken?: string;
+  projectId?: string;
+  accessToken?: string;
+  expiresAt?: number;
+};
+
+function metadataString(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+): string | undefined {
+  const value = metadata?.[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+export function injectedGoogleAccount(
+  access: string,
+  label: string,
+  oauth: {
+    refresh?: string;
+    expires?: number;
+    metadata?: Readonly<Record<string, unknown>>;
+  },
+): InjectedGoogleQuotaAccount {
+  const parts = (oauth.refresh ?? "").split("|");
+  const refreshToken = parts[0]?.trim() || oauth.refresh;
+  const projectId =
+    metadataString(oauth.metadata, "projectId") ??
+    metadataString(oauth.metadata, "managedProjectId") ??
+    metadataString(oauth.metadata, "quotaProjectId") ??
+    (parts[2]?.trim() || parts[1]?.trim());
+  const email =
+    metadataString(oauth.metadata, "email") ??
+    metadataString(oauth.metadata, "accountEmail") ??
+    label;
+  return {
+    accessToken: access,
+    ...(refreshToken ? { refreshToken } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(email ? { email } : {}),
+    ...(typeof oauth.expires === "number" ? { expiresAt: oauth.expires } : {}),
+  };
+}

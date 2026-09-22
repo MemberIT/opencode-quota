@@ -5,5 +5,15 @@ allowBuilds:
   msgpackr-extract: true
 blockExoticSubdeps: true
 minimumReleaseAge: 1440
+# Approved exception for the exact stable V2 SDK release; all other versions
+# and packages retain the 24-hour quarantine.
+minimumReleaseAgeExclude:
+  - "@opencode/ai@2.0.12"
+  - "@opencode/client@2.0.12"
+  - "@opencode/plugin@2.0.12"
+  - "@opencode/protocol@2.0.12"
+  - "@opencode/schema@2.0.12"
+  - "@opencode/theme@2.0.12"
+  - "@opencode/util@2.0.12"
 minimumReleaseAgeIgnoreMissingTime: false
 minimumReleaseAgeStrict: true

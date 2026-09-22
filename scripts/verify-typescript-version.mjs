@@ -5,10 +5,11 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 const EXPECTED_TYPESCRIPT_VERSION = "7.0.2";
-const EXPECTED_PLUGIN_VERSION = "1.18.11";
-const EXPECTED_OPENTUI_VERSION = "0.4.5";
+const EXPECTED_PLUGIN_VERSION = "1.18.31";
+const EXPECTED_V2_PLUGIN_VERSION = "2.0.12";
+const EXPECTED_OPENTUI_VERSION = "0.5.10";
 const EXPECTED_OPENTUI_PACKAGES = ["@opentui/core", "@opentui/solid"];
-const BUN_FFI_STRUCTS_VERSION = "0.2.4";
+const BUN_FFI_STRUCTS_VERSION = "0.3.1";
 const BUN_FFI_TYPESCRIPT_PEER = "^5";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -145,6 +146,21 @@ if (
   !snapshotKeys.some((key) => key === expectedPluginKey || key.startsWith(`${expectedPluginKey}(`))
 ) {
   fail(`pnpm-lock.yaml must contain package and snapshot entries for ${expectedPluginKey}.`);
+}
+
+const lockedV2Plugin = rootImporter.devDependencies?.["@opencode/plugin"];
+const expectedV2PluginKey = `@opencode/plugin@${EXPECTED_V2_PLUGIN_VERSION}`;
+if (
+  packageJson.devDependencies?.["@opencode/plugin"] !== EXPECTED_V2_PLUGIN_VERSION ||
+  lockedV2Plugin?.specifier !== EXPECTED_V2_PLUGIN_VERSION ||
+  (lockedV2Plugin?.version !== EXPECTED_V2_PLUGIN_VERSION &&
+    !lockedV2Plugin?.version?.startsWith(`${EXPECTED_V2_PLUGIN_VERSION}(`)) ||
+  !packageKeys.includes(expectedV2PluginKey) ||
+  !snapshotKeys.some(
+    (key) => key === expectedV2PluginKey || key.startsWith(`${expectedV2PluginKey}(`),
+  )
+) {
+  fail(`V2 SDK must resolve exactly to ${expectedV2PluginKey} in package.json and pnpm-lock.yaml.`);
 }
 
 const typeScriptPackageKeys = packageKeys.filter((key) => key.startsWith("typescript@"));

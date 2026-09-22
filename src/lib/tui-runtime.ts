@@ -39,7 +39,7 @@ import type {
   SessionModelMeta,
 } from "./quota-render-data.js";
 import { collectConcreteEnabledProviderIds, collectQuotaRenderData } from "./quota-render-data.js";
-import type { QuotaRuntimeContext } from "./quota-runtime-context.js";
+import type { QuotaRuntimeClient, QuotaRuntimeContext } from "./quota-runtime-context.js";
 import {
   createQuotaProviderRuntimeContext,
   createQuotaRuntimeRequestContext,
@@ -73,7 +73,7 @@ export function resolveWorkspaceDir(api: TuiPluginApi): string {
   return resolveRuntimeContextRoots(getTuiRuntimeRootHints(api)).workspaceRoot;
 }
 
-function makeTuiQuotaClient(api: TuiPluginApi) {
+function makeTuiQuotaClient(api: TuiPluginApi): QuotaRuntimeClient {
   return {
     config: {
       providers: async () => {
@@ -114,7 +114,7 @@ function makeTuiQuotaClient(api: TuiPluginApi) {
   };
 }
 
-export function createTuiQuotaClient(api: TuiPluginApi) {
+export function createTuiQuotaClient(api: TuiPluginApi): QuotaRuntimeClient {
   const existing = tuiQuotaClients.get(api);
   if (existing) return existing;
   const client = makeTuiQuotaClient(api);

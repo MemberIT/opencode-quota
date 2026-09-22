@@ -42,14 +42,14 @@ export async function resolveOpenRouterAuthIdentity(): Promise<ResolvedAuthIdent
 }
 
 export async function queryOpenRouterQuota(
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; apiKey?: string } = {},
 ): Promise<RemoteQuotaProviderResult | null> {
-  const resolved = await resolveOpenRouterApiKey();
-  if (!resolved.key) return null;
+  const apiKey = options.apiKey ?? (await resolveOpenRouterApiKey()).key;
+  if (!apiKey) return null;
 
   const result = await fetchRemoteQuotaProvider(
     OPENROUTER_KEY_SOURCE,
-    resolved.key,
+    apiKey,
     options.requestTimeoutMs,
   );
   if (!result.success) return result;

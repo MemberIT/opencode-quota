@@ -5,7 +5,7 @@ import type { QuotaToastEntry } from "./entries.js";
 import { lookupCost } from "./modelsdev-pricing.js";
 import type { OpencodeRuntimeDirs } from "./opencode-runtime-paths.js";
 import { getOpencodeRuntimeDirs } from "./opencode-runtime-paths.js";
-import type { OpenCodeMessage } from "./opencode-storage.js";
+import type { OpenCodeMessage, OpenCodeTokenStorage } from "./opencode-storage.js";
 import { iterCompletedAssistantMessages } from "./opencode-storage.js";
 import type {
   LocalEstimateQuotaProviderDefinition,
@@ -58,6 +58,7 @@ export interface LocalEstimateResult {
 interface LocalStateDependencies {
   nowMs?: number;
   runtimeDirs?: OpencodeRuntimeDirs;
+  tokenStorage?: OpenCodeTokenStorage;
   readMessages?: (params: {
     completedSinceMs: number;
     completedUntilMs: number;
@@ -232,10 +233,12 @@ export async function syncLocalQuotaProviderState(
   const readMessages =
     dependencies.readMessages ??
     ((params) =>
-      iterCompletedAssistantMessages({
-        completedSinceMs: params.completedSinceMs,
-        completedUntilMs: params.completedUntilMs,
-      }));
+      (dependencies.tokenStorage?.iterCompletedAssistantMessages ?? iterCompletedAssistantMessages)(
+        {
+          completedSinceMs: params.completedSinceMs,
+          completedUntilMs: params.completedUntilMs,
+        },
+      ));
   const writeState =
     dependencies.writeState ??
     ((target, state) => writeJsonAtomic(target, state, { trailingNewline: true }));

@@ -1550,4 +1550,30 @@ unpriced_models:
 unknown_pricing:"
     `);
   });
+  it("reports native TUI discovery without applying V1 tui.json diagnostics", async () => {
+    const report = await buildQuotaStatusReportForTest({
+      tuiDiagnostics: {
+        kind: "native",
+        hostVersion: "2.0.12",
+        entrypoint: "./tui",
+        discovery: "automatic",
+        inventory: ["@slkiser/opencode-quota", "other-plugin"],
+        clientLoad: "unknown",
+      },
+    });
+
+    expectReportSection(
+      report,
+      "tui:",
+      [
+        "- host: native",
+        "- host_version: 2.0.12",
+        "- entrypoint: ./tui",
+        "- discovery: automatic",
+        "- server_plugin_inventory: @slkiser/opencode-quota | other-plugin",
+        "- client_load: unknown",
+      ],
+      ["quota_plugin_configured:", "candidate_config_paths:", "inferred_selected_config_path:"],
+    );
+  });
 });

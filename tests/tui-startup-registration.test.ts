@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type v1Plugin from "../src/tui-v1.js";
 
 const { createTuiQuotaClient, disposeQuotaTelemetryOwner, resolveTuiSurfaceRegistration } =
   vi.hoisted(() => ({
@@ -225,7 +226,7 @@ const scenarios: Scenario[] = [
   },
 ];
 
-let plugin: typeof import("../src/tui.tsx")["default"];
+let plugin: typeof v1Plugin;
 const results: ScenarioResult[] = [];
 
 function flushPromises(): Promise<void> {
@@ -377,7 +378,7 @@ beforeAll(async () => {
   (globalThis as { React?: unknown }).React = {
     createElement: (type: unknown, props: unknown) => ({ type, props }),
   };
-  plugin = (await import("../src/tui.tsx")).default;
+  plugin = (await import("../src/tui-v1.tsx")).default;
 });
 
 beforeEach(() => {

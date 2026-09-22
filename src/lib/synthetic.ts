@@ -158,17 +158,17 @@ function buildWeeklyTokenWindow(
 }
 
 export async function querySyntheticQuota(
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; apiKey?: string } = {},
 ): Promise<SyntheticResult> {
-  const resolved = await resolveSyntheticApiKey();
-  if (!resolved) return null;
+  const apiKey = options.apiKey ?? (await resolveSyntheticApiKey())?.key;
+  if (!apiKey) return null;
 
   try {
     return await fetchWithTimeout(SYNTHETIC_QUOTA_URL, {
       request: {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${resolved.key}`,
+          Authorization: `Bearer ${apiKey}`,
           "User-Agent": "OpenCode-Quota-Toast/1.0",
         },
       },

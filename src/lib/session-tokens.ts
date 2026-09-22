@@ -7,6 +7,7 @@
  */
 
 import type { SessionTokensData } from "./entries.js";
+import type { OpenCodeTokenStorage } from "./opencode-storage.js";
 import {
   getSessionTokenSummary,
   getSessionTreeTokenSummary,
@@ -31,14 +32,16 @@ export async function fetchSessionTokensForDisplay(params: {
   enabled: boolean;
   sessionID?: string;
   scope: SessionTokenScope;
+  tokenStorage?: OpenCodeTokenStorage;
 }): Promise<SessionTokenFetchResult> {
   if (!params.enabled || !params.sessionID) return {};
 
   try {
+    const storageOptions = params.tokenStorage ? { tokenStorage: params.tokenStorage } : undefined;
     const summary =
       params.scope === "tree"
-        ? await getSessionTreeTokenSummary(params.sessionID)
-        : await getSessionTokenSummary(params.sessionID);
+        ? await getSessionTreeTokenSummary(params.sessionID, storageOptions)
+        : await getSessionTokenSummary(params.sessionID, storageOptions);
     if (summary && summary.models.length > 0) {
       return {
         sessionTokens: {

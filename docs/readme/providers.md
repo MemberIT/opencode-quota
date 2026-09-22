@@ -95,7 +95,23 @@ Business placement describes vendor plan availability. Except for configured Cop
 
 These vendors offer team or business plans, but the current integrations report only the configured member API key rather than organization-wide usage.
 
+
 </details>
+
+## Multi-account credentials (OpenCode 2.x)
+
+OpenCode 2.x stores saved accounts through the official `/connect` flow. OpenCode Quota reads all saved connections for supported providers, not just the currently active one. Each account appears with its connection label in quota output and errors.
+
+### Kimi subscription
+
+Kimi Code has two regional endpoints:
+
+- **Kimi Code** (`kimi-code-plan-global`) — `https://api.kimi.ai/coding/v1/usages`
+- **Kimi Code (CN)** (`kimi-code-plan-cn`) — `https://api.kimi.com/coding/v1/usages`
+
+Each saved connection for the same provider shows a separate quota row. In OpenCode 2.x, credentials come from the official integrations API. In OpenCode 1.x, the existing `auth.json` and environment/config precedence is preserved unchanged.
+
+The sidebar groups multiple accounts under the same provider family; connection labels distinguish them. No credential values are logged or shown in errors.
 
 The friendly `Quota` label covers quota and rate-limit windows; JSON distinguishes them.
 

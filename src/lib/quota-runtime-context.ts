@@ -4,6 +4,7 @@ import type { LoadConfigMeta } from "./config.js";
 import { createLoadConfigMeta, loadConfig } from "./config.js";
 import type { RuntimeContextRootHints, RuntimeContextRoots } from "./config-file-utils.js";
 import { resolveRuntimeContextRoots } from "./config-file-utils.js";
+import type { CredentialSource } from "./credential-source.js";
 import type { QuotaProvider, QuotaProviderContext } from "./entries.js";
 import { cloneQuotaProviders } from "./quota-providers.js";
 import { configureQuotaTelemetry } from "./quota-telemetry.js";
@@ -32,6 +33,8 @@ export interface ResolveQuotaRuntimeContextParams {
   configMeta?: LoadConfigMeta;
   providers?: QuotaProvider[];
   configureTelemetry?: boolean;
+  credentialSource?: CredentialSource;
+  tokenStorage?: QuotaProviderContext["tokenStorage"];
 }
 
 export interface QuotaRuntimeContext {
@@ -41,6 +44,8 @@ export interface QuotaRuntimeContext {
   configMeta: LoadConfigMeta;
   providers: QuotaProvider[];
   resolveRuntimeProviderIds: RuntimeProviderIdResolver;
+  credentialSource?: CredentialSource;
+  tokenStorage?: QuotaProviderContext["tokenStorage"];
   session: {
     sessionID?: string;
     sessionMeta?: QuotaSessionModelContext;
@@ -95,6 +100,8 @@ export async function resolveQuotaRuntimeContext(
     configMeta,
     providers: params.providers ?? getProviders(),
     resolveRuntimeProviderIds: createRuntimeProviderIdResolver(params.client),
+    credentialSource: params.credentialSource,
+    tokenStorage: params.tokenStorage,
     session: {
       sessionID: params.sessionID,
       sessionMeta,
@@ -119,6 +126,8 @@ export function createQuotaProviderRuntimeContext(runtime: {
   resolveRuntimeProviderIds: RuntimeProviderIdResolver;
   configMeta?: Pick<LoadConfigMeta, "settingSources">;
   configureTelemetry?: boolean;
+  credentialSource?: CredentialSource;
+  tokenStorage?: QuotaProviderContext["tokenStorage"];
 }): QuotaProviderContext {
   const telemetryToken =
     runtime.configureTelemetry === false ? undefined : configureRuntimeTelemetry(runtime);
@@ -126,6 +135,8 @@ export function createQuotaProviderRuntimeContext(runtime: {
   return {
     client: runtime.client,
     resolveRuntimeProviderIds: runtime.resolveRuntimeProviderIds,
+    credentialSource: runtime.credentialSource,
+    tokenStorage: runtime.tokenStorage,
     config: {
       googleModels: runtime.config.googleModels,
       anthropicBinaryPath: runtime.config.anthropicBinaryPath,

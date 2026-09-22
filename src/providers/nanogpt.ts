@@ -6,6 +6,7 @@ import type {
   AccountingPercentageBasis,
   AccountingWindow,
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
@@ -16,6 +17,7 @@ import {
   queryNanoGptQuota,
 } from "../lib/nanogpt.js";
 import { modelProviderMatchesRuntimeId } from "../lib/provider-model-matching.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   attemptedResult,
   mapNullableProviderResult,
@@ -174,7 +176,9 @@ function mapNanoGptSuccess(result: NanoGptQuotaSuccess): QuotaProviderResult {
 export const nanoGptProvider: QuotaProvider = {
   id: "nanogpt",
 
-  async isAvailable(_ctx: QuotaProviderContext): Promise<boolean> {
+  async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(ctx, "nanogpt", "authoritative");
+    if (fromSource !== undefined) return fromSource;
     return await hasNanoGptApiKeyConfigured();
   },
 
@@ -182,7 +186,23 @@ export const nanoGptProvider: QuotaProvider = {
     return modelProviderMatchesRuntimeId(model, "nanogpt");
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "nanogpt",
+      mode: "authoritative",
+      queryApiKey: async (apiKey, label) =>
+        mapNullableProviderResult(
+          await queryNanoGptQuota({ requestTimeoutMs: ctx.config?.requestTimeoutMs, apiKey }),
+          { errorLabel: label, onSuccess: mapNanoGptSuccess },
+        ),
+    });
+    if (injected) return injected;
+
     const diagnostics = await getNanoGptKeyDiagnostics().catch(() => ({
       configured: false,
       source: null,

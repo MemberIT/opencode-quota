@@ -104,6 +104,7 @@ export interface AnthropicDiagnostics {
 export interface AnthropicProbeOptions {
   binaryPath?: string;
   requestTimeoutMs?: number;
+  accessToken?: string;
 }
 
 type ClaudeCommandResult = {
@@ -1470,6 +1471,21 @@ export async function resolveAnthropicAuthIdentity(
 export async function queryAnthropicQuota(
   options: AnthropicProbeOptions = {},
 ): Promise<AnthropicResult> {
+  const accessToken = options.accessToken?.trim();
+  if (accessToken) {
+    const fallback = await queryAnthropicQuotaFromOAuthAccessToken(
+      accessToken,
+      options.requestTimeoutMs,
+    );
+    if (fallback.state === "success") {
+      return fallback.quota;
+    }
+    return {
+      success: false,
+      error: fallback.detail ?? ANTHROPIC_NO_QUOTA_MESSAGE,
+    };
+  }
+
   try {
     const diagnostics = await getAnthropicDiagnostics(options);
     if (diagnostics.quotaSupported) {

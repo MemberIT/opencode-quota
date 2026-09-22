@@ -94,7 +94,26 @@ More ways to use it:
 - Choose current-session or descendant-tree token totals. Get reset popups for selected windows with [`resetNotifications`](docs/readme/configuration.md#notify-when-quota-becomes-available-again).
 - Troubleshoot authentication, quota sources, pricing, and maintainer notices.
 
+- Multiple accounts: OpenCode 2.x reads all saved connections for supported providers; each shows its connection label. Kimi Code has two regional endpoints (global and CN); each account appears separately.
+
+- OpenCode 2.x limitations: sidebar collapse state persists only during hot reload (ephemeral `storage.memory`, not durable across TUI restarts). Token reports read `session_message` from the V2 DB; legacy `session`/`message` rows from OpenCode 1.x migrations are ignored to avoid double-counting.
+
 See [Configuration](docs/readme/configuration.md) for UI options and [Manual install](docs/readme/manual-install.md) for setup details.
+
+## Tested compatibility matrix
+
+| Surface | OpenCode 1.18.31 | OpenCode 2.0.12 |
+| --- | ---: | ---: |
+| Plugin package loads | ✓ | ✓ |
+| TUI loads without errors | ✓ | ✓ |
+| Kimi subscription quota | ✓ | ✓ |
+| Existing providers | ✓ | ✓ via V2 adapter |
+| `/quota` and `/quota_status` | ✓ | ✓ |
+| `/tokens_*` | ✓ | ✓ (V2 `session_message`) |
+| Sidebar | ✓ | ✓ |
+| Multi-account | ✓ (single per plan) | ✓ (all saved connections) |
+| Cleanup/reload | ✓ | ✓ |
+| Packed package install | ✓ (Node 22/24) | ✓ (Node 22/24) |
 
 ## Commands
 

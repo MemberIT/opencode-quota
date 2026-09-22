@@ -349,6 +349,7 @@ export const QuotaToastPlugin: Plugin = async ({ client, directory }) => {
   // Return hook implementations
   return {
     dispose: async () => {
+      quotaToastRuntime.dispose();
       disposeQuotaTelemetryOwner(typedClient);
     },
 

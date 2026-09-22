@@ -839,12 +839,10 @@ async function runQuotaDialogCommandAsync(
         : undefined,
       log: async (message, extra) => {
         await api.client.app.log({
-          body: {
-            service: "quota-toast",
-            level: "debug",
-            message,
-            extra,
-          },
+          service: "quota-toast",
+          level: "debug",
+          message,
+          extra,
         });
       },
     });

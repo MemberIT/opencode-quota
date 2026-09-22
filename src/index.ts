@@ -6,21 +6,24 @@
  * @packageDocumentation
  */
 
-import { QuotaToastPlugin } from "./plugin.js";
+import type { Plugin as V2Plugin } from "@opencode/plugin";
+import type { Plugin as V1Plugin } from "@opencode-ai/plugin";
 
-type V1PluginModule = {
-  id: string;
-  server: typeof QuotaToastPlugin;
+// The host selects an adapter before its SDK is loaded. A V1 installation
+// must not execute V2 modules, and a V2 installation must not execute V1 modules.
+export const QuotaToastPlugin: V1Plugin = async (...args) => {
+  const { QuotaToastPlugin: server } = await import("./plugin.js");
+  return server(...args);
 };
 
-// V1 plugin format: default export with id + server.
-// This avoids the legacy getLegacyPlugins fallback path in OpenCode's plugin
-// loader, which iterates Object.values(mod) and can conflict with other
-// plugins that also use the legacy path.
 const pluginModule = {
   id: "@slkiser/opencode-quota",
   server: QuotaToastPlugin,
-} satisfies V1PluginModule;
+  async setup(context: V2Plugin.Context) {
+    const { setupV2Server } = await import("./v2/server.js");
+    return setupV2Server(context);
+  },
+};
 
 export default pluginModule;
 
@@ -61,6 +64,3 @@ export type {
   QuotaToastConfig,
   SessionTokenScope,
 } from "./lib/types.js";
-// Keep the named export for backward compatibility with consumers that import
-// { QuotaToastPlugin } directly.
-export { QuotaToastPlugin } from "./plugin.js";

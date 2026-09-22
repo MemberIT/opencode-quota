@@ -1,5 +1,11 @@
+import {
+  mapCredentialAccounts,
+  type ResolvedCredential,
+  resolveProviderCredentialSnapshot,
+} from "../lib/credential-source.js";
 import type {
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
@@ -17,6 +23,7 @@ import {
 import { getKimiQuotaEndpoint, type KimiQuotaEndpointId } from "../lib/kimi-endpoints.js";
 import { isCanonicalProviderAvailable } from "../lib/provider-availability.js";
 import { normalizeQuotaProviderId } from "../lib/provider-metadata.js";
+import { stampCredentialSourceId } from "./credential-accounts.js";
 import {
   apiKeyStatusDetails,
   attemptedErrorResult,
@@ -38,6 +45,70 @@ type KimiProviderSpec = {
   getAuthDiagnostics: (params?: { maxAgeMs?: number }) => Promise<KimiAuthDiagnostics>;
 };
 
+function mapKimiWindows(params: {
+  label: string;
+  windows: Array<{
+    label: string;
+    used: number;
+    limit: number;
+    percentRemaining: number;
+    resetTimeIso?: string;
+  }>;
+}): QuotaToastEntry[] {
+  return params.windows.map((window) => ({
+    accounting: {
+      resultType: "quota",
+      acquisitionMethod: "remote_api",
+      ownership: "maintained",
+      authority: "provider_reported",
+    },
+    name: `${params.label} ${window.label}`,
+    group: params.label,
+    label: `${window.label}:`,
+    right: formatUsageRight(window),
+    percentRemaining: window.percentRemaining,
+    resetTimeIso: window.resetTimeIso,
+  }));
+}
+
+async function fetchKimiAccount(
+  spec: KimiProviderSpec,
+  credential: ResolvedCredential,
+  requestTimeoutMs: number | undefined,
+): Promise<QuotaProviderResult> {
+  const accountLabel =
+    credential.label === spec.label ? spec.label : `${spec.label} (${credential.label})`;
+  if (credential.material.type === "invalid") {
+    return attemptedErrorResult(accountLabel, credential.material.error);
+  }
+  if (credential.material.type !== "api-key") {
+    return attemptedErrorResult(accountLabel, "Unsupported credential type");
+  }
+
+  const result = await queryKimiQuota({
+    apiKey: credential.material.apiKey,
+    endpoint: spec.endpoint,
+    label: accountLabel,
+    requestTimeoutMs,
+  });
+  if (!result.success) {
+    return attemptedErrorResult(accountLabel, result.error);
+  }
+  return stampCredentialSourceId(
+    attemptedResult(mapKimiWindows({ label: result.label, windows: result.windows }), [], {
+      singleWindowDisplayName: result.label,
+    }),
+    credential,
+  );
+}
+
+function mergeKimiAccountResults(results: QuotaProviderResult[]): QuotaProviderResult {
+  const entries = results.flatMap((result) => result.entries);
+  const errors = results.flatMap((result) => result.errors);
+  if (results.length === 1) return results[0]!;
+  return attemptedResult(entries, errors);
+}
+
 function createKimiProvider(spec: KimiProviderSpec): QuotaProvider {
   return {
     id: spec.id,
@@ -52,6 +123,11 @@ function createKimiProvider(spec: KimiProviderSpec): QuotaProvider {
         return false;
       }
 
+      if (ctx.credentialSource) {
+        const snapshot = await ctx.credentialSource.resolve(spec.id);
+        return snapshot.length > 0;
+      }
+
       const auth = await spec.resolveAuthCached({
         maxAgeMs: DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS,
       });
@@ -63,7 +139,19 @@ function createKimiProvider(spec: KimiProviderSpec): QuotaProvider {
       return normalizeQuotaProviderId(provider) === spec.id;
     },
 
-    async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+    async fetch(
+      ctx: QuotaProviderContext,
+      cacheContext?: QuotaProviderCacheContext,
+    ): Promise<QuotaProviderResult> {
+      const snapshot = await resolveProviderCredentialSnapshot(ctx, spec.id, cacheContext);
+      if (snapshot) {
+        if (snapshot.length === 0) return notAttemptedResult();
+        const results = await mapCredentialAccounts(snapshot, (credential) =>
+          fetchKimiAccount(spec, credential, ctx.config?.requestTimeoutMs),
+        );
+        return mergeKimiAccountResults(results);
+      }
+
       const diagnostics = await spec.getAuthDiagnostics({
         maxAgeMs: DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS,
       });
@@ -101,23 +189,8 @@ function createKimiProvider(spec: KimiProviderSpec): QuotaProvider {
         ]);
       }
 
-      const entries: QuotaToastEntry[] = result.windows.map((window) => ({
-        accounting: {
-          resultType: "quota",
-          acquisitionMethod: "remote_api",
-          ownership: "maintained",
-          authority: "provider_reported",
-        },
-        name: `${result.label} ${window.label}`,
-        group: result.label,
-        label: `${window.label}:`,
-        right: formatUsageRight(window),
-        percentRemaining: window.percentRemaining,
-        resetTimeIso: window.resetTimeIso,
-      }));
-
       return withStatusDetails(
-        attemptedResult(entries, [], {
+        attemptedResult(mapKimiWindows({ label: result.label, windows: result.windows }), [], {
           singleWindowDisplayName: result.label,
         }),
         [

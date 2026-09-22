@@ -38,17 +38,16 @@ export {
 } from "./chutes-config.js";
 
 export async function queryChutesQuota(
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; apiKey?: string } = {},
 ): Promise<ChutesResult> {
-  const resolved = await resolveChutesApiKey();
-  if (!resolved) return null;
-
+  const apiKey = options.apiKey ?? (await resolveChutesApiKey())?.key;
+  if (!apiKey) return null;
   try {
     return await fetchWithTimeout(CHUTES_QUOTA_URL, {
       request: {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${resolved.key}`,
+          Authorization: `Bearer ${apiKey}`,
           "User-Agent": "OpenCode-Quota-Toast/1.0",
         },
       },

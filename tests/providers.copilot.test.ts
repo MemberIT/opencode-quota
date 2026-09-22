@@ -205,9 +205,16 @@ describe("copilot provider", () => {
     });
 
     const out = await copilotProvider.fetch({} as any);
+
     expect(out.attempted).toBe(true);
-    expect(out.entries).toHaveLength(1);
-    expect(out.errors).toEqual([{ label: "Copilot", message: "Budget endpoint forbidden" }]);
+    expect(visibleEntries(out.entries, "copilot")).toEqual([
+      expect.objectContaining({
+        name: "Copilot AI Credits",
+        group: "Copilot (business)",
+        value: expect.stringContaining("Used 10"),
+      }),
+    ]);
+    expect(out.errors).toEqual([expect.objectContaining({ message: "Budget endpoint forbidden" })]);
   });
 
   it("renders explicitly eligible legacy premium requests separately", async () => {

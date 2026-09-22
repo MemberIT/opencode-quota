@@ -712,15 +712,42 @@ async function fetchAccountQuota(params: {
   }
 }
 
+export type AgyQuotaQueryAccount = {
+  refreshToken?: string;
+  projectId?: string;
+  email?: string;
+  accessToken?: string;
+  expiresAt?: number;
+};
+
+function toAgyAccount(account: AgyQuotaQueryAccount): AgyAccount | null {
+  const parts = parseAgyRefreshParts(account.refreshToken);
+  const refreshToken = parts.refreshToken;
+  const projectId = account.projectId ?? parts.managedProjectId ?? parts.projectId;
+  if (!refreshToken || !projectId) return null;
+  return {
+    sourceKey: "google-agy",
+    refreshToken,
+    projectId,
+    ...(account.email ? { email: account.email } : {}),
+    ...(account.accessToken ? { accessToken: account.accessToken } : {}),
+    ...(typeof account.expiresAt === "number" ? { expiresAt: account.expiresAt } : {}),
+  };
+}
+
 export async function queryGoogleAgyQuota(
   client?: ConfigClient,
-  options: { requestTimeoutMs?: number } = {},
+  options: { requestTimeoutMs?: number; accounts?: readonly AgyQuotaQueryAccount[] } = {},
 ): Promise<GoogleAgyResult> {
-  const [auth, configuredProjectId] = await Promise.all([
-    readAuthFileCached({ maxAgeMs: DEFAULT_AGY_AUTH_CACHE_MAX_AGE_MS }),
-    resolveAgyConfiguredProjectId(client),
-  ]);
-  const accounts = resolveAgyAccounts(auth, configuredProjectId);
+  const accounts =
+    options.accounts !== undefined
+      ? options.accounts
+          .map(toAgyAccount)
+          .filter((account): account is AgyAccount => account !== null)
+      : resolveAgyAccounts(
+          await readAuthFileCached({ maxAgeMs: DEFAULT_AGY_AUTH_CACHE_MAX_AGE_MS }),
+          await resolveAgyConfiguredProjectId(client),
+        );
   if (accounts.length === 0) {
     return null;
   }

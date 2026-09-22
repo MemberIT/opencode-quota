@@ -49,6 +49,41 @@ describe("alibaba-coding-plan provider", () => {
     expectNotAttempted(out);
   });
 
+  it("uses an injected native key only to enable the maintained local estimate", async () => {
+    const { readAuthFileCached } = await import("../src/lib/opencode-auth.js");
+    const { computeAlibabaCodingPlanQuota, readAlibabaCodingPlanQuotaState } = await import(
+      "../src/lib/qwen-local-quota.js"
+    );
+    (readAuthFileCached as any).mockResolvedValue({});
+    (readAlibabaCodingPlanQuotaState as any).mockResolvedValue({});
+    (computeAlibabaCodingPlanQuota as any).mockReturnValue({
+      tier: "lite",
+      fiveHour: { used: 10, limit: 100, percentRemaining: 90 },
+      weekly: { used: 20, limit: 200, percentRemaining: 90 },
+      monthly: { used: 30, limit: 300, percentRemaining: 90 },
+    });
+    const credentialSource = {
+      resolve: vi.fn(async () => [
+        {
+          sourceId: "opaque-native-alibaba",
+          label: "Alibaba",
+          providerId: "alibaba-coding-plan",
+          origin: "native-integration" as const,
+          material: { type: "api-key" as const, apiKey: "native-key" },
+        },
+      ]),
+    };
+
+    const out = await alibabaCodingPlanProvider.fetch({
+      config: { quotaProviders: [] },
+      credentialSource,
+    } as any);
+
+    expectAttemptedWithNoErrors(out);
+    expect(computeAlibabaCodingPlanQuota as any).toHaveBeenCalledWith({ state: {}, tier: "lite" });
+    expect(credentialSource.resolve).toHaveBeenCalledWith("alibaba-coding-plan");
+  });
+
   it("uses the maintained lite fallback when auth omits a tier", async () => {
     process.env.ALIBABA_API_KEY = "env-key";
 

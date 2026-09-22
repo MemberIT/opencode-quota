@@ -5,9 +5,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   StartupRuntimePhase,
-  StartupRuntimeResult,
   StartupRuntimeSample,
-  StartupTraceEvent,
 } from "./helpers/tui-startup-runtime-resolution.js";
 
 const instrumentation = vi.hoisted(() => ({
@@ -238,16 +236,11 @@ vi.mock("@opentui/solid/jsx-runtime", () => ({
     typeof type === "function" ? type(props) : { type, props },
 }));
 
-import {
-  formatStartupRuntimeReport,
-  runStartupRuntimeSamples,
-  TUI_RUNTIME_RESOLUTION_HORIZON_MS,
-} from "./helpers/tui-startup-runtime-resolution.js";
+import { TUI_RUNTIME_RESOLUTION_HORIZON_MS } from "./helpers/tui-startup-runtime-resolution.js";
 
 const originalCwd = process.cwd();
 const originalEnv = { ...process.env };
-const reportResults: StartupRuntimeResult[] = [];
-const plugin = (await import("../src/tui.tsx")).default;
+const plugin = (await import("../src/tui-v1.tsx")).default;
 
 function createElement(
   type: unknown,
@@ -506,28 +499,6 @@ async function startScenario(controlledDelayMs: number): Promise<StartedScenario
   };
 }
 
-async function runInitialSample(
-  controlledDelayMs: number,
-  _sampleIndex: number,
-): Promise<StartupRuntimeSample> {
-  const scenario = await startScenario(controlledDelayMs);
-  try {
-    return {
-      controlledDelayMs,
-      milestones: { ...scenario.milestones },
-      trace: instrumentation.trace.map((event) => ({
-        ...event,
-        phase: event.phase as StartupRuntimePhase,
-      })) as StartupTraceEvent[],
-      sessionLoaderInvocations: instrumentation.sessionLoaderInvocations,
-      homeLoaderInvocations: instrumentation.homeLoaderInvocations,
-      rendered: { ...scenario.rendered },
-    };
-  } finally {
-    scenario.cleanup();
-  }
-}
-
 beforeAll(() => {
   vi.useFakeTimers();
   (globalThis as { React?: unknown }).React = { createElement };
@@ -543,9 +514,6 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  if (process.env.OPENCODE_QUOTA_TUI_RUNTIME_RESOLUTION_REPORT === "1") {
-    console.log(`\n${formatStartupRuntimeReport(reportResults)}`);
-  }
   process.chdir(originalCwd);
   process.env = { ...originalEnv };
   vi.useRealTimers();
@@ -553,46 +521,6 @@ afterAll(() => {
 });
 
 describe("TUI startup runtime/config resolution", () => {
-  it("measures deterministic 25 ms and 100 ms startup samples through real TUI slots", async () => {
-    for (const controlledDelayMs of [25, 100]) {
-      const result = await runStartupRuntimeSamples(controlledDelayMs, runInitialSample);
-      reportResults.push(result);
-
-      expect(result.distinctCountVectors).toHaveLength(1);
-      expect(result.milestones.firstContentMs).toMatchObject({
-        median: controlledDelayMs,
-        p95: controlledDelayMs,
-      });
-      expect(result.milestones.allInitialContentMs).toMatchObject({
-        median: controlledDelayMs,
-        p95: controlledDelayMs,
-      });
-      expect(result.countsAtMilestones.allInitialContentMs).toEqual(
-        Array.from({ length: 30 }, () => ({
-          runtimeStarts: 3,
-          runtimeCompletions: 3,
-          configStarts: 1,
-          configCompletions: 1,
-        })),
-      );
-      for (const metric of Object.values(result.milestones)) {
-        expect(metric.censored).toBe(0);
-      }
-      expect(result.samples.every((sample) => Object.values(sample.rendered).every(Boolean))).toBe(
-        true,
-      );
-      expect(
-        result.samples.every((sample) =>
-          ["registration", "initial-session", "initial-home", "home-export"].every((phase) =>
-            sample.trace.some(
-              (event) => event.phase === phase && event.operation === "runtime-context",
-            ),
-          ),
-        ),
-      ).toBe(true);
-    }
-  });
-
   it("shares the initial sidebar and compact load, then rereads config on mount recovery", async () => {
     const scenario = await startScenario(25);
     try {

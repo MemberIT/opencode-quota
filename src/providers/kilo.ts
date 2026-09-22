@@ -5,6 +5,7 @@
 import type {
   AccountingMetadata,
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
@@ -14,6 +15,7 @@ import { type KiloQuotaResult, queryKiloQuota } from "../lib/kilo.js";
 import { getKiloKeyDiagnostics, hasKiloApiKey } from "../lib/kilo-config.js";
 import { modelProviderMatchesRuntimeId } from "../lib/provider-model-matching.js";
 import { accountingDecimalFromNumber } from "./accounting-decimal.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   attemptedResult,
   notAttemptedResult,
@@ -145,7 +147,9 @@ function mapKiloBalanceSuccess(state: KiloBalanceSuccess): QuotaProviderResult {
 export const kiloProvider: QuotaProvider = {
   id: "kilo",
 
-  async isAvailable(_ctx: QuotaProviderContext): Promise<boolean> {
+  async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(ctx, "kilo", "authoritative");
+    if (fromSource !== undefined) return fromSource;
     return await hasKiloApiKey();
   },
 
@@ -153,7 +157,35 @@ export const kiloProvider: QuotaProvider = {
     return modelProviderMatchesRuntimeId(model, "kilo");
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "kilo",
+      mode: "authoritative",
+      queryApiKey: async (apiKey, label) => {
+        const stateResult = await queryKiloQuota({
+          requestTimeoutMs: ctx.config?.requestTimeoutMs,
+          apiKey,
+        });
+        if (!stateResult) return notAttemptedResult();
+        if (!stateResult.success) {
+          return {
+            attempted: true,
+            entries: [],
+            errors: [{ label, message: stateResult.error }],
+          };
+        }
+        return stateResult.mode === "kilo_pass"
+          ? mapKiloPassSuccess(stateResult)
+          : mapKiloBalanceSuccess(stateResult);
+      },
+    });
+    if (injected) return injected;
+
     const diagnostics = await getKiloKeyDiagnostics().catch(() => ({
       configured: false,
       source: null,

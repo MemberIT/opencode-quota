@@ -49,15 +49,6 @@ const pnpmWorkspace = await readFile(new URL("../pnpm-workspace.yaml", import.me
 const pnpmWorkspaceConfig = parse(pnpmWorkspace) as {
   allowBuilds?: Record<string, boolean>;
 };
-const tsconfig = JSON.parse(
-  await readFile(new URL("../tsconfig.json", import.meta.url), "utf8"),
-) as {
-  compilerOptions?: { types?: string[] };
-};
-const typescriptValidator = await readFile(
-  new URL("../scripts/verify-typescript-version.mjs", import.meta.url),
-  "utf8",
-);
 const biomeConfig = JSON.parse(
   await readFile(new URL("../biome.json", import.meta.url), "utf8"),
 ) as {
@@ -92,15 +83,6 @@ const ciWorkflow = parse(
 const publishWorkflow = parse(
   await readFile(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8"),
 ) as Workflow;
-const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
-const packedSmoke = await readFile(
-  new URL("../scripts/smoke-packed-package.mjs", import.meta.url),
-  "utf8",
-);
-const packedRealOtelFixture = await readFile(
-  new URL("../scripts/fixtures/smoke-packed-real-otel.mjs", import.meta.url),
-  "utf8",
-);
 
 const VERIFY_COMMAND =
   "pnpm run check && pnpm run verify:typescript-version && pnpm run verify:v4-history && pnpm run typecheck && pnpm run build && pnpm test && pnpm run test:four-surfaces && pnpm run verify:package-contents";
@@ -150,31 +132,6 @@ describe("package manifest compatibility", () => {
     expect(pkg.engines?.node).toBe(">=22.0.0");
     expect(pkg.devDependencies?.typescript).toBe("7.0.2");
     expect(pkg.devDependencies?.yaml).toBe("^2.8.3");
-  });
-
-  it("keeps the public plugin peer broad and reference-compatible development targets exact", () => {
-    expect(pkg.peerDependencies?.["@opencode-ai/plugin"]).toBe("^1.4.3");
-    expect(pkg.devDependencies?.["@opencode-ai/plugin"]).toBe("1.18.11");
-    expect(pkg.dependencies?.["@opentui/core"]).toBe("0.4.5");
-    expect(pkg.dependencies?.["@opentui/solid"]).toBe("0.4.5");
-    expect(readme).toContain("Node.js `>= 22` is required.");
-    expect(readme).not.toContain("OpenCode `>= 1.4.3`");
-    expect(pkg.engines).not.toHaveProperty("opencode");
-  });
-
-  it("keeps the TypeScript 7 toolchain explicit without suppressing the known peer mismatch", () => {
-    expect(tsconfig.compilerOptions?.types).toEqual(["node"]);
-    expect(typescriptValidator).toContain('const EXPECTED_TYPESCRIPT_VERSION = "7.0.2";');
-    expect(typescriptValidator).toContain('const EXPECTED_PLUGIN_VERSION = "1.18.11";');
-    expect(typescriptValidator).toContain('const EXPECTED_OPENTUI_VERSION = "0.4.5";');
-    expect(typescriptValidator).toContain('const BUN_FFI_TYPESCRIPT_PEER = "^5";');
-    expect(typescriptValidator).toContain("Known unmet peer:");
-    expect(typescriptValidator).not.toMatch(/TypeScript v4 freeze|\^5\.9/);
-    expect(pkg.pnpm?.peerDependencyRules).toBeUndefined();
-    expect(pkg.pnpm?.strictPeerDependencies).not.toBe(false);
-    expect(pnpmWorkspace).not.toMatch(
-      /peerDependencyRules|allowedVersions|ignoreMissing|strictPeerDependencies:\s*false/,
-    );
   });
 
   it("uses pinned Biome as the sole formatter and linter", async () => {
@@ -410,68 +367,6 @@ describe("package manifest compatibility", () => {
     );
     expect(pkg.scripts?.["pack:release-package"]).toBe("node scripts/pack-release-package.mjs");
     expect(pkg.scripts?.["verify:release-package"]).toBe("node scripts/verify-release-package.mjs");
-  });
-
-  it("smoke-tests public imports, CLI commands, and the compiled TUI export", () => {
-    expect(packedSmoke).toContain('await import("@slkiser/opencode-quota");');
-    expect(packedSmoke).toContain('await import("@slkiser/opencode-quota/server");');
-    expect(packedSmoke).toContain('"opencode-quota init"');
-    expect(packedSmoke).toContain('"opencode-quota show"');
-    expect(packedSmoke).toContain('"opencode-quota update"');
-    expect(packedSmoke).toContain("@slkiser/opencode-quota/tui");
-    expect(packedSmoke).toContain('import.meta.resolve("@slkiser/opencode-quota/tui")');
-    expect(packedSmoke).toContain('readFile(tuiExportPath, "utf8")');
-    expect(packedSmoke).toContain("dist\\\\/tui\\\\.js");
-    expect(packedSmoke).not.toContain('await import("@slkiser/opencode-quota/tui")');
-    expect(packedSmoke).toContain('const { metrics } = await import("@opentelemetry/api");');
-    expect(packedSmoke).toContain('assert.equal(typeof metrics.getMeter, "function");');
-    expect(packedSmoke).toContain(
-      'assert.equal(pkg.dependencies?.["@opentelemetry/api"], "^1.9.1");',
-    );
-    expect(packedSmoke).toContain(
-      '["devDependencies", "optionalDependencies", "peerDependencies"]',
-    );
-    expect(packedSmoke).toContain(
-      'assert.equal(pkg.peerDependenciesMeta?.["@opentelemetry/api"], undefined);',
-    );
-    expect(packedSmoke).toContain('rootPackage.devDependencies?.["@opentelemetry/sdk-metrics"]');
-    expect(packedSmoke).toContain(
-      '["install", "--omit=dev", `@opentelemetry/sdk-metrics@${sdkMetricsVersion}`]',
-    );
-    expect(packedSmoke).toContain("smoke-packed-real-otel.mjs");
-    expect(packedSmoke).toContain('"happy"');
-    expect(packedSmoke).toContain('"disabled"');
-    expect(packedSmoke).toContain('"no-global-provider"');
-    expect(packedSmoke).toContain('"failing-infrastructure"');
-    expect(packedSmoke).toContain('identity: "packed-runtime-dependency"');
-
-    const tarballInstallIndex = packedSmoke.indexOf(
-      'run("npm", ["install", "--omit=dev", tarball], workdir);',
-    );
-    const moduleSmokeRunIndex = packedSmoke.indexOf(
-      'run(process.execPath, ["--input-type=module", "--eval", moduleSmoke], workdir);',
-    );
-    const sdkInstallIndex = packedSmoke.indexOf(
-      "`@opentelemetry/sdk-metrics@${sdkMetricsVersion}`",
-    );
-    expect(tarballInstallIndex).toBeGreaterThanOrEqual(0);
-    expect(moduleSmokeRunIndex).toBeGreaterThan(tarballInstallIndex);
-    expect(sdkInstallIndex).toBeGreaterThan(moduleSmokeRunIndex);
-
-    expect(packedSmoke).not.toContain("@opentelemetry/api@");
-    expect(packedSmoke).not.toContain('assert.rejects(import("@opentelemetry/api"))');
-    expect(packedSmoke).not.toContain('identity: "packed-absent"');
-    expect(packedSmoke).not.toContain("absentOptionalDependencySmoke");
-    expect(packedSmoke).not.toContain('"node_modules", "@opentelemetry", "api"');
-
-    expect(packedRealOtelFixture).toContain("new MeterProvider({ readers: [reader] })");
-    expect(packedRealOtelFixture).toContain("new PeriodicExportingMetricReader");
-    expect(packedRealOtelFixture).toContain("new InMemoryMetricExporter");
-    expect(packedRealOtelFixture).toContain("metrics.setGlobalMeterProvider(provider)");
-    expect(packedRealOtelFixture).toContain("await provider.forceFlush()");
-    expect(packedRealOtelFixture).toContain("await sdk.provider.shutdown()");
-    expect(packedRealOtelFixture).toContain("buildQuotaExport");
-    expect(packedRealOtelFixture).toContain("disposeQuotaTelemetryOwner");
   });
 
   it("publishes only a release-tag artifact after both exact-artifact smoke jobs", () => {

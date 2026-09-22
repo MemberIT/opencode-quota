@@ -6,6 +6,7 @@
 
 import type {
   QuotaProvider,
+  QuotaProviderCacheContext,
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
@@ -14,6 +15,7 @@ import { queryOllamaCloudQuota } from "../lib/ollama-cloud.js";
 import { getOllamaCloudKeyDiagnostics, hasOllamaCloudApiKey } from "../lib/ollama-cloud-config.js";
 import { modelProviderMatchesRuntimeId } from "../lib/provider-model-matching.js";
 import type { OllamaCloudResult } from "../lib/types.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   attemptedResult,
   mapNullableProviderResult,
@@ -86,7 +88,9 @@ function mapOllamaCloudSuccess(result: OllamaCloudSuccess): QuotaProviderResult 
 export const ollamaCloudProvider: QuotaProvider = {
   id: "ollama-cloud",
 
-  async isAvailable(_ctx: QuotaProviderContext): Promise<boolean> {
+  async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    const fromSource = await isAvailableFromCredentials(ctx, "ollama-cloud", "authoritative");
+    if (fromSource !== undefined) return fromSource;
     return await hasOllamaCloudApiKey();
   },
 
@@ -94,7 +98,26 @@ export const ollamaCloudProvider: QuotaProvider = {
     return modelProviderMatchesRuntimeId(model, "ollama-cloud");
   },
 
-  async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+  async fetch(
+    ctx: QuotaProviderContext,
+    cacheContext?: QuotaProviderCacheContext,
+  ): Promise<QuotaProviderResult> {
+    const injected = await fetchInjectedCredentials({
+      ctx,
+      cacheContext,
+      providerId: "ollama-cloud",
+      mode: "authoritative",
+      queryApiKey: async (apiKey, label) =>
+        mapNullableProviderResult(
+          await queryOllamaCloudQuota({
+            requestTimeoutMs: ctx.config?.requestTimeoutMs,
+            apiKey,
+          }),
+          { errorLabel: label, onSuccess: mapOllamaCloudSuccess },
+        ),
+    });
+    if (injected) return injected;
+
     const diagnostics = await getOllamaCloudKeyDiagnostics().catch(() => ({
       configured: false,
       source: null,

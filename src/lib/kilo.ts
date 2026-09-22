@@ -37,7 +37,7 @@ type JsonRecord = Record<string, unknown>;
 type NoActiveKiloPassResult = QuotaError & { reason: "no_active_subscription" };
 type ParsedKiloPassState = KiloPassStateSuccess | QuotaError | NoActiveKiloPassResult;
 type KiloBalanceResult = { success: true; balanceUsd: number } | QuotaError;
-type KiloRequestOptions = { requestTimeoutMs?: number };
+type KiloRequestOptions = { requestTimeoutMs?: number; apiKey?: string };
 
 function isRecord(value: unknown): value is JsonRecord {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -299,10 +299,10 @@ async function requestKiloBalance(
 export async function queryKiloPassState(
   options: KiloRequestOptions = {},
 ): Promise<KiloPassStateResult> {
-  const resolved = await resolveKiloApiKey();
-  if (!resolved) return null;
+  const apiKey = options.apiKey ?? (await resolveKiloApiKey())?.key;
+  if (!apiKey) return null;
 
-  const result = await requestKiloPassState(resolved.key, options);
+  const result = await requestKiloPassState(apiKey, options);
   if (isNoActiveKiloPassResult(result)) {
     return { success: false, error: result.error };
   }
@@ -310,10 +310,10 @@ export async function queryKiloPassState(
 }
 
 export async function queryKiloQuota(options: KiloRequestOptions = {}): Promise<KiloQuotaResult> {
-  const resolved = await resolveKiloApiKey();
-  if (!resolved) return null;
+  const apiKey = options.apiKey ?? (await resolveKiloApiKey())?.key;
+  if (!apiKey) return null;
 
-  const passResult = await requestKiloPassState(resolved.key, options);
+  const passResult = await requestKiloPassState(apiKey, options);
   if (passResult.success) {
     return { ...passResult, mode: "kilo_pass" };
   }
@@ -321,7 +321,7 @@ export async function queryKiloQuota(options: KiloRequestOptions = {}): Promise<
     return passResult;
   }
 
-  const balanceResult = await requestKiloBalance(resolved.key, options);
+  const balanceResult = await requestKiloBalance(apiKey, options);
   if (balanceResult.success) {
     return { ...balanceResult, mode: "gateway_balance" };
   }

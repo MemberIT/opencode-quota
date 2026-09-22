@@ -5,8 +5,12 @@ import {
 import { resolveAnthropicAuthIdentity } from "../lib/anthropic.js";
 import { resolveChutesApiKey } from "../lib/chutes-config.js";
 import { resolveCopilotAuthIdentity } from "../lib/copilot.js";
+import {
+  deriveCredentialSnapshotIdentity,
+  nativeCredentialModeForProvider,
+} from "../lib/credential-source.js";
 import { resolveDeepSeekApiKey } from "../lib/deepseek-auth.js";
-import type { QuotaProviderCachePolicy } from "../lib/entries.js";
+import type { QuotaProviderCachePolicy, QuotaProviderContext } from "../lib/entries.js";
 import { resolveGoogleAntigravityAuthIdentity } from "../lib/google.js";
 import { resolveGoogleAgyAuthIdentity } from "../lib/google-agy.js";
 import { resolveGeminiCliAuthIdentity } from "../lib/google-gemini-cli.js";
@@ -61,25 +65,44 @@ type ResolvedCredential = {
   qualifiers?: readonly string[];
 };
 
+function withCredentialSnapshot(
+  providerId: CanonicalQuotaProviderId,
+  resolveIdentity: Extract<QuotaProviderCachePolicy, { kind: "resolved-auth" }>["resolveIdentity"],
+  options: { fallbackOnEmpty?: boolean } = {},
+): QuotaProviderCachePolicy {
+  return {
+    kind: "resolved-auth",
+    async resolveIdentity(ctx, cacheContext) {
+      const snapshot = cacheContext.credentialSnapshot;
+      const mode = nativeCredentialModeForProvider(providerId);
+      if (
+        snapshot &&
+        mode !== "local-estimate" &&
+        (snapshot.length > 0 || options.fallbackOnEmpty !== true)
+      ) {
+        return deriveCredentialSnapshotIdentity(providerId, snapshot);
+      }
+      return resolveIdentity(ctx, cacheContext);
+    },
+  };
+}
+
 function resolvedCredentialPolicy(
   providerId: CanonicalQuotaProviderId,
   resolve: () => Promise<ResolvedCredential | null>,
 ): QuotaProviderCachePolicy {
-  return {
-    kind: "resolved-auth",
-    async resolveIdentity() {
-      const resolved = await resolve();
-      if (!resolved) return null;
-      return deriveResolvedAuthIdentity({
-        providerId,
-        principal: {
-          kind: resolved.principalKind ?? "credential",
-          value: resolved.credential,
-        },
-        qualifiers: resolved.qualifiers,
-      });
-    },
-  };
+  return withCredentialSnapshot(providerId, async () => {
+    const resolved = await resolve();
+    if (!resolved) return null;
+    return deriveResolvedAuthIdentity({
+      providerId,
+      principal: {
+        kind: resolved.principalKind ?? "credential",
+        value: resolved.credential,
+      },
+      qualifiers: resolved.qualifiers,
+    });
+  });
 }
 
 export async function resolveQuotaProviderDefinitionAuthIdentity(
@@ -121,23 +144,16 @@ const quotaProvidersCachePolicy: QuotaProviderCachePolicy = {
 };
 
 export const PROVIDER_CACHE_POLICIES = {
-  anthropic: {
-    kind: "resolved-auth",
-    resolveIdentity: (ctx) =>
-      resolveAnthropicAuthIdentity({ binaryPath: ctx.config.anthropicBinaryPath }),
-  },
-  copilot: {
-    kind: "resolved-auth",
-    resolveIdentity: () => resolveCopilotAuthIdentity(),
-  },
-  openai: {
-    kind: "resolved-auth",
-    resolveIdentity: () => resolveOpenAIAuthIdentity(),
-  },
-  openrouter: {
-    kind: "resolved-auth",
-    resolveIdentity: () => resolveOpenRouterAuthIdentity(),
-  },
+  anthropic: withCredentialSnapshot(
+    "anthropic",
+    (ctx) => resolveAnthropicAuthIdentity({ binaryPath: ctx.config.anthropicBinaryPath }),
+    { fallbackOnEmpty: true },
+  ),
+  copilot: withCredentialSnapshot("copilot", () => resolveCopilotAuthIdentity(), {
+    fallbackOnEmpty: true,
+  }),
+  openai: withCredentialSnapshot("openai", () => resolveOpenAIAuthIdentity()),
+  openrouter: withCredentialSnapshot("openrouter", () => resolveOpenRouterAuthIdentity()),
   kilo: resolvedCredentialPolicy("kilo", async () => {
     const resolved = await resolveKiloApiKey();
     return resolved ? { credential: resolved.key } : null;
@@ -160,18 +176,21 @@ export const PROVIDER_CACHE_POLICIES = {
     const resolved = await resolveChutesApiKey();
     return resolved ? { credential: resolved.key } : null;
   }),
-  "google-antigravity": {
-    kind: "resolved-auth",
-    resolveIdentity: () => resolveGoogleAntigravityAuthIdentity(),
-  },
-  "google-gemini-cli": {
-    kind: "resolved-auth",
-    resolveIdentity: (ctx) => resolveGeminiCliAuthIdentity(ctx.client),
-  },
-  "google-agy": {
-    kind: "resolved-auth",
-    resolveIdentity: (ctx) => resolveGoogleAgyAuthIdentity(ctx.client),
-  },
+  "google-antigravity": withCredentialSnapshot(
+    "google-antigravity",
+    () => resolveGoogleAntigravityAuthIdentity(),
+    { fallbackOnEmpty: true },
+  ),
+  "google-gemini-cli": withCredentialSnapshot(
+    "google-gemini-cli",
+    (ctx) => resolveGeminiCliAuthIdentity(ctx.client),
+    { fallbackOnEmpty: true },
+  ),
+  "google-agy": withCredentialSnapshot(
+    "google-agy",
+    (ctx) => resolveGoogleAgyAuthIdentity(ctx.client),
+    { fallbackOnEmpty: true },
+  ),
   zai: resolvedCredentialPolicy("zai", async () => {
     const resolved = await resolveZaiAuthCached({ maxAgeMs: DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS });
     return resolved.state === "configured" ? { credential: resolved.apiKey } : null;
@@ -218,10 +237,7 @@ export const PROVIDER_CACHE_POLICIES = {
     const resolved = await resolveDeepSeekApiKey();
     return resolved ? { credential: resolved.key } : null;
   }),
-  xai: {
-    kind: "resolved-auth",
-    resolveIdentity: () => resolveXaiAuthIdentity(),
-  },
+  xai: withCredentialSnapshot("xai", () => resolveXaiAuthIdentity()),
   xiaomi: resolvedCredentialPolicy("xiaomi", async () => {
     const resolved = await resolveMimoConfigCached({
       maxAgeMs: DEFAULT_MIMO_CONFIG_CACHE_MAX_AGE_MS,
@@ -249,5 +265,9 @@ export const PROVIDER_CACHE_POLICIES = {
     const resolved = await resolveOllamaCloudApiKey();
     return resolved ? { credential: resolved.key } : null;
   }),
-  "quota-providers": quotaProvidersCachePolicy,
+  "quota-providers": withCredentialSnapshot("quota-providers", (ctx, cacheContext) =>
+    quotaProvidersCachePolicy.kind === "resolved-auth"
+      ? quotaProvidersCachePolicy.resolveIdentity(ctx, cacheContext)
+      : Promise.resolve(null),
+  ),
 } satisfies Record<CanonicalQuotaProviderId, QuotaProviderCachePolicy>;

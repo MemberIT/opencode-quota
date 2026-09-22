@@ -1,6 +1,11 @@
-import type { QuotaProvider, QuotaProviderContext } from "../lib/entries.js";
+import type {
+  QuotaProvider,
+  QuotaProviderCacheContext,
+  QuotaProviderContext,
+} from "../lib/entries.js";
 import { isCanonicalProviderAvailable } from "../lib/provider-availability.js";
 import type { CanonicalQuotaProviderId } from "../lib/provider-metadata.js";
+import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
 import {
   apiKeyStatusDetails,
   attemptedResult,
@@ -40,9 +45,30 @@ export function createGlmCodingPlanProvider(params: {
   }>;
   queryQuota: (params: {
     requestTimeoutMs?: number;
+    apiKey?: string;
   }) => Promise<GlmQuotaResult | { success: false; error: string } | null>;
   matchesCurrentModel: (model: string) => boolean;
 }): QuotaProvider {
+  const mapQuota = (quota: GlmQuotaResult) =>
+    attemptedResult(
+      groupedPercentWindowEntries({
+        group: quota.label,
+        accounting: {
+          resultType: "quota",
+          acquisitionMethod: "remote_api",
+          ownership: "maintained",
+          authority: "provider_reported",
+        },
+        windows: [
+          { window: quota.windows.fiveHour, suffix: "5h", label: "5h:" },
+          { window: quota.windows.weekly, suffix: "Weekly", label: "Weekly:" },
+          { window: quota.windows.mcp, suffix: "MCP", label: "MCP:" },
+        ],
+      }),
+      [],
+      { singleWindowDisplayName: quota.label },
+    );
+
   return {
     id: params.id,
 
@@ -53,6 +79,8 @@ export function createGlmCodingPlanProvider(params: {
         fallbackOnError: false,
       });
       if (!providerAvailable) return false;
+      const fromSource = await isAvailableFromCredentials(ctx, params.id, "authoritative");
+      if (fromSource !== undefined) return fromSource;
 
       const auth = await params.resolveAuth({ maxAgeMs: params.authCacheMaxAgeMs });
       return auth.state === "configured" || auth.state === "invalid";
@@ -60,31 +88,31 @@ export function createGlmCodingPlanProvider(params: {
 
     matchesCurrentModel: params.matchesCurrentModel,
 
-    async fetch(ctx: QuotaProviderContext) {
+    async fetch(ctx: QuotaProviderContext, cacheContext?: QuotaProviderCacheContext) {
+      const injected = await fetchInjectedCredentials({
+        ctx,
+        cacheContext,
+        providerId: params.id,
+        mode: "authoritative",
+        queryApiKey: async (apiKey, label) => {
+          const result = await params.queryQuota({
+            requestTimeoutMs: ctx.config?.requestTimeoutMs,
+            apiKey,
+          });
+          return mapNullableProviderResult(result, {
+            errorLabel: label,
+            onSuccess: (quota) => mapQuota({ ...quota, label }),
+          });
+        },
+      });
+      if (injected) return injected;
+
       const diagnostics = await params.getAuthDiagnostics({ maxAgeMs: params.authCacheMaxAgeMs });
       const authDetails = apiKeyStatusDetails(diagnostics);
       const result = await params.queryQuota({ requestTimeoutMs: ctx.config?.requestTimeoutMs });
       const providerResult = mapNullableProviderResult(result, {
         errorLabel: params.errorLabel,
-        onSuccess: (quota) =>
-          attemptedResult(
-            groupedPercentWindowEntries({
-              group: quota.label,
-              accounting: {
-                resultType: "quota",
-                acquisitionMethod: "remote_api",
-                ownership: "maintained",
-                authority: "provider_reported",
-              },
-              windows: [
-                { window: quota.windows.fiveHour, suffix: "5h", label: "5h:" },
-                { window: quota.windows.weekly, suffix: "Weekly", label: "Weekly:" },
-                { window: quota.windows.mcp, suffix: "MCP", label: "MCP:" },
-              ],
-            }),
-            [],
-            { singleWindowDisplayName: quota.label },
-          ),
+        onSuccess: mapQuota,
       });
       const windows = result?.success ? result.windows : {};
       const formatWindow = (window: GlmQuotaWindow | undefined): string | undefined =>

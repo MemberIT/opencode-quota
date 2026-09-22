@@ -36,11 +36,13 @@ import {
   getOpenCodeDbPath,
   getOpenCodeDbPathCandidates,
   getOpenCodeDbStats,
+  type OpenCodeTokenStorage,
 } from "./opencode-storage.js";
 import { getQuotaProviderDisplayLabel } from "./provider-metadata.js";
 import type { QuotaProviderDefinition } from "./quota-providers.js";
 import { isMaintainedQuotaProviderTuning } from "./quota-providers.js";
 import { aggregateUsage } from "./quota-stats.js";
+import { isNativeQuotaTuiDiagnostics, type QuotaTuiDiagnostics } from "./quota-tui-diagnostics.js";
 import { type ReportKvRow, type ReportSection, renderPlainTextReport } from "./report-document.js";
 import { totalTokenBuckets } from "./token-buckets.js";
 import type {
@@ -685,16 +687,7 @@ export async function buildQuotaStatusReport(params: {
   workspaceConfigPaths?: string[];
   settingSources?: QuotaToastSettingSources;
   configIssues?: LoadConfigIssue[];
-  tuiDiagnostics?: {
-    workspaceRoot: string;
-    configRoot: string;
-    configured: boolean;
-    inferredSelectedPath: string | null;
-    presentPaths: string[];
-    candidatePaths: string[];
-    quotaPluginConfigured: boolean;
-    quotaPluginConfigPaths: string[];
-  };
+  tuiDiagnostics?: QuotaTuiDiagnostics;
   enabledProviders: string[] | "auto";
   googleModels: readonly string[];
   anthropicBinaryPath?: string;
@@ -722,6 +715,7 @@ export async function buildQuotaStatusReport(params: {
     summary: MaintainerAnnouncementsSummary;
   };
   generatedAtMs?: number;
+  tokenStorage?: OpenCodeTokenStorage;
 }): Promise<string> {
   const version = await getPackageVersion();
   const v = version ?? "unknown";
@@ -759,22 +753,35 @@ export async function buildQuotaStatusReport(params: {
   if (params.tuiDiagnostics) {
     toastLines.push("");
     toastLines.push("tui:");
-    toastLines.push(`- workspace_root: ${params.tuiDiagnostics.workspaceRoot}`);
-    toastLines.push(`- config_root: ${params.tuiDiagnostics.configRoot}`);
-    toastLines.push(`- config_configured: ${params.tuiDiagnostics.configured ? "true" : "false"}`);
-    toastLines.push(
-      `- inferred_selected_config_path: ${params.tuiDiagnostics.inferredSelectedPath ?? "(none)"}`,
-    );
-    toastLines.push(`- present_config_paths: ${joinOrNone(params.tuiDiagnostics.presentPaths)}`);
-    toastLines.push(
-      `- candidate_config_paths: ${joinOrNone(params.tuiDiagnostics.candidatePaths)}`,
-    );
-    toastLines.push(
-      `- quota_plugin_configured: ${params.tuiDiagnostics.quotaPluginConfigured ? "true" : "false"}`,
-    );
-    toastLines.push(
-      `- quota_plugin_paths: ${joinOrNone(params.tuiDiagnostics.quotaPluginConfigPaths)}`,
-    );
+    if (isNativeQuotaTuiDiagnostics(params.tuiDiagnostics)) {
+      toastLines.push("- host: native");
+      toastLines.push(`- host_version: ${params.tuiDiagnostics.hostVersion}`);
+      toastLines.push(`- entrypoint: ${params.tuiDiagnostics.entrypoint}`);
+      toastLines.push(`- discovery: ${params.tuiDiagnostics.discovery}`);
+      toastLines.push(
+        `- server_plugin_inventory: ${joinOrNone([...params.tuiDiagnostics.inventory])}`,
+      );
+      toastLines.push(`- client_load: ${params.tuiDiagnostics.clientLoad}`);
+    } else {
+      toastLines.push(`- workspace_root: ${params.tuiDiagnostics.workspaceRoot}`);
+      toastLines.push(`- config_root: ${params.tuiDiagnostics.configRoot}`);
+      toastLines.push(
+        `- config_configured: ${params.tuiDiagnostics.configured ? "true" : "false"}`,
+      );
+      toastLines.push(
+        `- inferred_selected_config_path: ${params.tuiDiagnostics.inferredSelectedPath ?? "(none)"}`,
+      );
+      toastLines.push(`- present_config_paths: ${joinOrNone(params.tuiDiagnostics.presentPaths)}`);
+      toastLines.push(
+        `- candidate_config_paths: ${joinOrNone(params.tuiDiagnostics.candidatePaths)}`,
+      );
+      toastLines.push(
+        `- quota_plugin_configured: ${params.tuiDiagnostics.quotaPluginConfigured ? "true" : "false"}`,
+      );
+      toastLines.push(
+        `- quota_plugin_paths: ${joinOrNone(params.tuiDiagnostics.quotaPluginConfigPaths)}`,
+      );
+    }
   }
   toastLines.push("- providers:");
   for (const p of params.providerAvailability) {
@@ -1046,17 +1053,21 @@ export async function buildQuotaStatusReport(params: {
   }
 
   // === storage scan ===
-  const dbStats = await getOpenCodeDbStats();
-  sections.push(
-    createKvSection("storage", "storage:", [
-      { key: "sessions_in_db", value: fmtInt(dbStats.sessionCount) },
-      { key: "messages_in_db", value: fmtInt(dbStats.messageCount) },
-      { key: "assistant_messages_in_db", value: fmtInt(dbStats.assistantMessageCount) },
-    ]),
-  );
+  const dbStats = await (params.tokenStorage?.getDbStats() ?? getOpenCodeDbStats());
+  const storageRows: ReportKvRow[] = [
+    { key: "sessions_in_db", value: fmtInt(dbStats.sessionCount) },
+    { key: "messages_in_db", value: fmtInt(dbStats.messageCount) },
+    { key: "assistant_messages_in_db", value: fmtInt(dbStats.assistantMessageCount) },
+  ];
+  if (dbStats.status && dbStats.status !== "ok") {
+    storageRows.push({ key: "storage_status", value: dbStats.status });
+  }
+  sections.push(createKvSection("storage", "storage:", storageRows));
 
   // === pricing snapshot ===
-  const agg = await aggregateUsage({});
+  const agg = await aggregateUsage(
+    params.tokenStorage ? { tokenStorage: params.tokenStorage } : {},
+  );
   const meta = getPricingSnapshotMeta();
   const providers = listProviders();
   const coverage = computePricingCoverageFromAgg(agg);
