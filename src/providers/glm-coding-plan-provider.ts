@@ -5,7 +5,11 @@ import type {
 } from "../lib/entries.js";
 import { isCanonicalProviderAvailable } from "../lib/provider-availability.js";
 import type { CanonicalQuotaProviderId } from "../lib/provider-metadata.js";
-import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
+import {
+  composeAccountLabel,
+  fetchInjectedCredentials,
+  isAvailableFromCredentials,
+} from "./credential-accounts.js";
 import {
   apiKeyStatusDetails,
   attemptedResult,
@@ -99,9 +103,10 @@ export function createGlmCodingPlanProvider(params: {
             requestTimeoutMs: ctx.config?.requestTimeoutMs,
             apiKey,
           });
+          const accountLabel = composeAccountLabel(params.errorLabel, label);
           return mapNullableProviderResult(result, {
-            errorLabel: label,
-            onSuccess: (quota) => mapQuota({ ...quota, label }),
+            errorLabel: accountLabel,
+            onSuccess: (quota) => mapQuota({ ...quota, label: accountLabel }),
           });
         },
       });

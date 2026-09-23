@@ -961,3 +961,67 @@ describe("minimax-coding-plan provider", () => {
     expect(mocks.resolveMiniMaxChinaAuthCached).not.toHaveBeenCalled();
   });
 });
+
+describe("minimax-coding-plan native credential labels", () => {
+  type ResolvedCredential = {
+    sourceId: string;
+    label: string;
+    providerId: string;
+    origin: "native-integration";
+    material: { type: "api-key"; apiKey: string };
+  };
+
+  function credential(params: {
+    sourceId: string;
+    label: string;
+    apiKey: string;
+  }): ResolvedCredential {
+    return {
+      sourceId: params.sourceId,
+      label: params.label,
+      providerId: "minimax-coding-plan",
+      origin: "native-integration",
+      material: { type: "api-key", apiKey: params.apiKey },
+    };
+  }
+
+  function ctxWithSource(labels: string[]) {
+    return {
+      credentialSource: {
+        resolve: vi.fn(async (providerId: string) =>
+          labels
+            .map((label, index) =>
+              credential({ sourceId: `opaque-${index}`, label, apiKey: `k${index}` }),
+            )
+            .filter((item) => item.providerId === providerId),
+        ),
+      },
+    };
+  }
+
+  it("keeps the provider display name for a generic connection label instead of showing it alone", async () => {
+    mockMiniMaxHttpSuccess([createCodingPlanModel()]);
+
+    const out = await minimaxCodingPlanProvider.fetch(ctxWithSource(["API key"]) as never);
+
+    expectAttemptedWithNoErrors(out);
+    const groups = new Set(
+      visibleEntries(out.entries, "minimax-coding-plan").map((entry) => entry.group),
+    );
+    expect(groups).toEqual(new Set(["MiniMax Token Plan (API key)"]));
+  });
+
+  it("keeps the plain provider label when the connection label matches it", async () => {
+    mockMiniMaxHttpSuccess([createCodingPlanModel()]);
+
+    const out = await minimaxCodingPlanProvider.fetch(
+      ctxWithSource(["MiniMax Token Plan"]) as never,
+    );
+
+    expectAttemptedWithNoErrors(out);
+    const groups = new Set(
+      visibleEntries(out.entries, "minimax-coding-plan").map((entry) => entry.group),
+    );
+    expect(groups).toEqual(new Set(["MiniMax Token Plan"]));
+  });
+});

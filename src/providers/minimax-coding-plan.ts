@@ -37,7 +37,11 @@ import {
 } from "../lib/provider-availability.js";
 import { normalizeQuotaProviderId } from "../lib/provider-metadata.js";
 import { accountingDecimalFromNumber } from "./accounting-decimal.js";
-import { fetchInjectedCredentials, isAvailableFromCredentials } from "./credential-accounts.js";
+import {
+  composeAccountLabel,
+  fetchInjectedCredentials,
+  isAvailableFromCredentials,
+} from "./credential-accounts.js";
 import {
   apiKeyStatusDetails,
   attemptedErrorResult,
@@ -444,13 +448,17 @@ function createMiniMaxProvider(spec: MiniMaxProviderSpec): QuotaProvider {
         providerId: spec.id,
         mode: "authoritative",
         queryApiKey: async (apiKey, label) => {
+          const accountLabel = composeAccountLabel(spec.label, label);
           const result = await queryMiniMaxQuota(apiKey, {
             endpoint: spec.endpoint,
-            label,
+            label: accountLabel,
             requestTimeoutMs: ctx.config?.requestTimeoutMs,
           });
           if (result.errors.length > 0) {
-            return attemptedErrorResult(label, result.errors[0]?.message ?? "MiniMax API error");
+            return attemptedErrorResult(
+              accountLabel,
+              result.errors[0]?.message ?? "MiniMax API error",
+            );
           }
           return attemptedResult(result.entries);
         },

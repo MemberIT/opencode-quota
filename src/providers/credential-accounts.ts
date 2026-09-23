@@ -36,6 +36,16 @@ export async function isAvailableFromCredentials(
   return snapshot.length > 0;
 }
 
+/**
+ * Single-account display label for native credentials: the provider display
+ * name, qualified by the connection label only when they differ.
+ */
+export function composeAccountLabel(providerLabel: string, credentialLabel: string): string {
+  return credentialLabel === providerLabel
+    ? providerLabel
+    : `${providerLabel} (${credentialLabel})`;
+}
+
 export function stampCredentialSourceId(
   result: QuotaProviderResult,
   credential: ResolvedCredential,

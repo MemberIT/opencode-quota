@@ -23,7 +23,7 @@ import {
 import { getKimiQuotaEndpoint, type KimiQuotaEndpointId } from "../lib/kimi-endpoints.js";
 import { isCanonicalProviderAvailable } from "../lib/provider-availability.js";
 import { normalizeQuotaProviderId } from "../lib/provider-metadata.js";
-import { stampCredentialSourceId } from "./credential-accounts.js";
+import { composeAccountLabel, stampCredentialSourceId } from "./credential-accounts.js";
 import {
   apiKeyStatusDetails,
   attemptedErrorResult,
@@ -76,8 +76,7 @@ async function fetchKimiAccount(
   credential: ResolvedCredential,
   requestTimeoutMs: number | undefined,
 ): Promise<QuotaProviderResult> {
-  const accountLabel =
-    credential.label === spec.label ? spec.label : `${spec.label} (${credential.label})`;
+  const accountLabel = composeAccountLabel(spec.label, credential.label);
   if (credential.material.type === "invalid") {
     return attemptedErrorResult(accountLabel, credential.material.error);
   }
